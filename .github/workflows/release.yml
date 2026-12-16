@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (must match VERSION, e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-publish:
+    name: Build, Verify & Publish Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches VERSION file
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          FILE_VER="$(tr -d '[:space:]' < VERSION)"
+          if [[ "${TAG}" != "v${FILE_VER}" ]]; then
+            echo "Error: tag '${TAG}' does not match VERSION 'v${FILE_VER}'." >&2
+            exit 1
+          fi
+          IS_PRE="false"
+          if [[ "${FILE_VER}" == *"-"* ]]; then
+            IS_PRE="true"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${FILE_VER}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install build and test tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -e ".[dev,security]"
+
+      - name: Run tests before packaging
+        run: |
+          ruff check repoflux tests
+          pytest -v
+
+      - name: Build Python packages and source archives
+        run: |
+          rm -rf dist release-out
+          mkdir -p release-out
+          python -m build --outdir release-out
+          git archive --format=tar.gz --prefix="RepoFlux-${{ steps.meta.outputs.version }}/" -o "release-out/RepoFlux-${{ steps.meta.outputs.tag }}.tar.gz" HEAD
+          git archive --format=zip --prefix="RepoFlux-${{ steps.meta.outputs.version }}/" -o "release-out/RepoFlux-${{ steps.meta.outputs.tag }}.zip" HEAD
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          cd release-out
+          sha256sum RepoFlux-* repoflux-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Sign SHA256SUMS with OpenSSL (if REPOFLUX_SIGNING_KEY secret is configured)
+        env:
+          REPOFLUX_SIGNING_KEY: ${{ secrets.REPOFLUX_SIGNING_KEY }}
+          REPOFLUX_SIGNING_PUB: ${{ secrets.REPOFLUX_SIGNING_PUB }}
+        run: |
+          set +x
+          if [[ -z "${REPOFLUX_SIGNING_KEY}" ]]; then
+            echo "REPOFLUX_SIGNING_KEY secret not set; skipping detached signature generation."
+            exit 0
+          fi
+          TMPKEY="$(mktemp)"
+          trap 'rm -f "${TMPKEY}"' EXIT
+          chmod 600 "${TMPKEY}"
+          printf '%s\n' "${REPOFLUX_SIGNING_KEY}" > "${TMPKEY}"
+          openssl pkeyutl -sign -inkey "${TMPKEY}" -rawin -in release-out/SHA256SUMS -out release-out/SHA256SUMS.sig
+          if [[ -n "${REPOFLUX_SIGNING_PUB}" ]]; then
+            TMPPUB="$(mktemp)"
+            printf '%s\n' "${REPOFLUX_SIGNING_PUB}" > "${TMPPUB}"
+            openssl pkeyutl -verify -pubin -inkey "${TMPPUB}" -rawin -in release-out/SHA256SUMS -sigfile release-out/SHA256SUMS.sig
+            rm -f "${TMPPUB}"
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python - "${{ steps.meta.outputs.version }}" <<'PY' > release-out/RELEASE_NOTES.md
+          import re, sys
+          from pathlib import Path
+          ver = re.escape(sys.argv[1])
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[?v?{ver}\]?.*?(?=^## |\Z)", text, flags=re.M | re.S)
+          if m:
+              print(m.group(0).strip())
+          else:
+              print(f"## RepoFlux v{sys.argv[1]}\n\nSee CHANGELOG.md for full details.")
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "RepoFlux ${{ steps.meta.outputs.tag }} — Advanced Discovery & Automation"
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          body_path: release-out/RELEASE_NOTES.md
+          files: |
+            release-out/RepoFlux-*
+            release-out/repoflux-*
+            release-out/SHA256SUMS*
+            release-out/RELEASE_NOTES.md

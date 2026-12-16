@@ -1,0 +1,7 @@
+requests>=2.31.0,<3.0.0
+PyYAML>=6.0.1,<7.0.0
+rich>=13.7.0,<15.0.0
+tzdata>=2024.1
+# Optional: authenticated encryption for backups containing .env credentials
+# Install via `pip install 'repoflux[security]'` or `pkg install python-cryptography` (Termux)
+

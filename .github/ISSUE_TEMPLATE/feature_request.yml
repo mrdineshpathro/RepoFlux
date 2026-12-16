@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for RepoFlux
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the workflow gap you want solved.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Keep in mind RepoFlux stays lightweight, offline-friendly, and free of paid AI dependencies.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope Check
+      options:
+        - label: Compatible with Android Termux ARM64 (no root required)
+        - label: Does not require private repo access or automatic execution of discovered code
