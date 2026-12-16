@@ -1,0 +1,726 @@
+"""Security primitives: validation, secret redaction, safe archive IO, and signatures."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import logging
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import threading
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+REDACTED = "[REDACTED]"
+
+_GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$")
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SHA256_HEX_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(https?://api\.telegram\.org/bot)[^/\s]+", re.IGNORECASE),
+    re.compile(r"\bbot\d{6,}:[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\b\d{7,12}:[A-Za-z0-9_-]{30,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|token)\s+)[^\s,'\";}]+"),
+    re.compile(r"(?i)(\b(?:GITHUB_TOKEN(?:_[A-Z0-9_]+)?|TELEGRAM_BOT_TOKEN)\s*=\s*)[^\s'\"#]+"),
+)
+
+ALLOWED_GITHUB_RELEASE_HOSTS = frozenset(
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    }
+)
+
+
+class SecurityError(ValueError):
+    """Raised when a security validation or integrity check fails."""
+
+
+class SecretRedactor:
+    """Thread-safe secret scrubber for logs, URLs, and error strings."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._secrets: set[str] = set()
+
+    def register(self, secret: str | None) -> None:
+        if not secret:
+            return
+        cleaned = str(secret).strip()
+        if len(cleaned) < 6:
+            return
+        with self._lock:
+            self._secrets.add(cleaned)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._secrets.clear()
+
+    def redact(self, text: str) -> str:
+        if not text:
+            return text
+        result = str(text)
+        with self._lock:
+            # Replace longest secrets first to avoid partial remnants.
+            secrets = sorted(self._secrets, key=len, reverse=True)
+        for secret in secrets:
+            if secret in result:
+                result = result.replace(secret, REDACTED)
+        for pattern in _SECRET_PATTERNS:
+            if pattern.groups >= 1:
+                result = pattern.sub(rf"\1{REDACTED}", result)
+            else:
+                result = pattern.sub(REDACTED, result)
+        return result
+
+
+GLOBAL_REDACTOR = SecretRedactor()
+
+
+class RedactingLogFilter(logging.Filter):
+    """Logging filter that redacts secrets from message and formatted arguments."""
+
+    def __init__(self, redactor: SecretRedactor | None = None) -> None:
+        super().__init__()
+        self._redactor = redactor or GLOBAL_REDACTOR
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        record.msg = self._redactor.redact(rendered)
+        record.args = ()
+        if record.exc_text:
+            record.exc_text = self._redactor.redact(record.exc_text)
+        return True
+
+
+def redact_text(text: str) -> str:
+    """Redact secrets using the process-wide redactor."""
+    return GLOBAL_REDACTOR.redact(text)
+
+
+def constant_time_equals(left: str | int | None, right: str | int | None) -> bool:
+    """Compare two values in constant time."""
+    if left is None or right is None:
+        return False
+    return hmac.compare_digest(
+        str(left).strip().encode("utf-8"), str(right).strip().encode("utf-8")
+    )
+
+
+def validate_github_repo_slug(slug: str) -> tuple[str, str]:
+    """Validate and split a ``owner/repo`` GitHub slug."""
+    if not isinstance(slug, str) or "/" not in slug:
+        raise SecurityError(f"Invalid GitHub repository slug: {slug!r}")
+    parts = slug.strip().split("/")
+    if len(parts) != 2:
+        raise SecurityError(f"Invalid GitHub repository slug: {slug!r}")
+    owner, repo = parts
+    if not _GITHUB_OWNER_RE.match(owner):
+        raise SecurityError(f"Invalid GitHub owner name: {owner!r}")
+    if not _GITHUB_REPO_RE.match(repo) or repo in {".", ".."}:
+        raise SecurityError(f"Invalid GitHub repository name: {repo!r}")
+    return owner, repo
+
+
+def validate_github_repo_url(url: str) -> str:
+    """Validate a public GitHub repository URL and return its canonical HTTPS form."""
+    if not isinstance(url, str):
+        raise SecurityError("Repository URL must be a string.")
+    raw = url.strip()
+    if any(ch in raw for ch in ("\r", "\n", "\x00", "\t", " ")):
+        raise SecurityError("Repository URL contains illegal whitespace or control characters.")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise SecurityError(f"Only HTTPS GitHub URLs are permitted, got scheme {parsed.scheme!r}.")
+    if parsed.username or parsed.password:
+        raise SecurityError("Repository URL must not embed credentials.")
+    if parsed.port is not None:
+        raise SecurityError("Repository URL must not specify a custom port.")
+    if (parsed.hostname or "").lower() != "github.com":
+        raise SecurityError(f"Repository URL host must be github.com, got {parsed.hostname!r}.")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise SecurityError("Repository URL must not contain query parameters or fragments.")
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if len(path_parts) != 2:
+        raise SecurityError(f"Repository URL must point to /owner/repo, got {parsed.path!r}.")
+    owner, repo = path_parts
+    if repo.endswith(".git") and len(repo) > 4:
+        repo = repo[:-4]
+    owner, repo = validate_github_repo_slug(f"{owner}/{repo}")
+    return f"https://github.com/{owner}/{repo}"
+
+
+def validate_github_release_asset_url(url: str) -> str:
+    """Ensure a release download URL uses HTTPS on an official GitHub domain."""
+    if not isinstance(url, str) or not url.strip():
+        raise SecurityError("Release asset URL is empty.")
+    raw = url.strip()
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise SecurityError(f"Release asset URL must use HTTPS: {raw}")
+    if parsed.username or parsed.password:
+        raise SecurityError("Release asset URL must not embed credentials.")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_GITHUB_RELEASE_HOSTS:
+        raise SecurityError(f"Untrusted release asset host: {host!r}")
+    return raw
+
+
+def validate_remote_browser_url(url: str) -> str:
+    """Validate an optional remote Chromium CDP endpoint URL."""
+    if not isinstance(url, str) or not url.strip():
+        raise SecurityError("Remote browser URL is empty.")
+    raw = url.strip()
+    if any(ch in raw for ch in ("\r", "\n", "\x00", " ")):
+        raise SecurityError("Remote browser URL contains illegal characters.")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https", "ws", "wss"}:
+        raise SecurityError(f"Unsupported remote browser scheme: {parsed.scheme!r}")
+    if not parsed.hostname:
+        raise SecurityError("Remote browser URL is missing a hostname.")
+    if parsed.username or parsed.password:
+        raise SecurityError("Remote browser URL must not embed credentials.")
+    return raw
+
+
+def sanitize_filename(value: str, max_len: int = 80, fallback: str = "item") -> str:
+    """Sanitize a string into a safe single path component."""
+    cleaned = _SAFE_FILENAME_RE.sub("_", str(value or "").strip())
+    cleaned = cleaned.strip("._-")
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    if not cleaned or cleaned in {".", ".."}:
+        cleaned = fallback
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip("._-") or fallback
+    return cleaned
+
+
+def safe_join(base_dir: Path | str, *parts: str) -> Path:
+    """Join *parts* beneath *base_dir*, raising SecurityError on path traversal."""
+    base = Path(base_dir).resolve()
+    candidate = base
+    for part in parts:
+        if "\x00" in str(part):
+            raise SecurityError("Path component contains null byte.")
+        candidate = candidate / part
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(base)
+    except ValueError as exc:
+        raise SecurityError(f"Path traversal detected outside {base}: {parts!r}") from exc
+    return resolved
+
+
+def ensure_private_dir(path: Path | str, mode: int = 0o700) -> Path:
+    """Create a directory and apply restrictive permissions where supported."""
+    target = Path(path)
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        current = stat.S_IMODE(target.stat().st_mode)
+        if current & 0o077:
+            os.chmod(target, mode)
+    except OSError:
+        pass
+    return target
+
+
+def write_private_file(path: Path | str, content: str | bytes, mode: int = 0o600) -> Path:
+    """Atomically write a file with restrictive permissions."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    try:
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+        with contextlib.suppress(OSError):
+            os.chmod(target, mode)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    return target
+
+
+def has_insecure_permissions(path: Path | str) -> bool:
+    """Return True if a file or directory is accessible by group or others."""
+    target = Path(path)
+    if not target.exists():
+        return False
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+        return bool(mode & 0o077)
+    except OSError:
+        return False
+
+
+def parse_env_file(path: Path | str) -> dict[str, str]:
+    """Parse a simple ``KEY=VALUE`` .env file without shell execution."""
+    target = Path(path)
+    values: dict[str, str] = {}
+    if not target.is_file():
+        return values
+    for raw_line in target.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+            val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].rstrip()
+        values[key] = val
+    return values
+
+
+def _format_env_value(value: str) -> str:
+    cleaned = str(value).replace("\r", "").replace("\n", "")
+    if not cleaned:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_.:/@+-]+", cleaned):
+        return cleaned
+    escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def write_env_file(path: Path | str, values: dict[str, str]) -> Path:
+    """Atomically write a private .env file with ``0o600`` permissions."""
+    lines = ["# RepoFlux private credentials — DO NOT COMMIT OR SHARE"]
+    for key, value in values.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise SecurityError(f"Invalid environment variable name: {key!r}")
+        lines.append(f"{key}={_format_env_value(value)}")
+    lines.append("")
+    return write_private_file(path, "\n".join(lines), mode=0o600)
+
+
+def safe_extract_tar(
+    archive_path: Path | str,
+    dest_dir: Path | str,
+    *,
+    max_files: int = 5000,
+    max_total_bytes: int = 256 * 1024 * 1024,
+) -> list[Path]:
+    """Safely extract a tar archive while blocking traversal, links, and zip bombs."""
+    dest = Path(dest_dir).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted: list[Path] = []
+    total_bytes = 0
+
+    with tarfile.open(archive_path, mode="r:*") as tf:
+        members = tf.getmembers()
+        if len(members) > max_files:
+            raise SecurityError(
+                f"Archive contains too many entries ({len(members)} > {max_files})."
+            )
+        for member in members:
+            name = member.name
+            if not name or name.startswith("/") or "\x00" in name:
+                raise SecurityError(f"Illegal tar entry path: {name!r}")
+            parts = Path(name).parts
+            if ".." in parts:
+                raise SecurityError(f"Tar path traversal rejected: {name!r}")
+            if member.issym() or member.islnk():
+                raise SecurityError(f"Tar symbolic/hard link rejected: {name!r}")
+            if not (member.isfile() or member.isdir()):
+                raise SecurityError(f"Unsupported special tar entry rejected: {name!r}")
+            target = (dest / name).resolve()
+            try:
+                target.relative_to(dest)
+            except ValueError as exc:
+                raise SecurityError(f"Tar entry escapes destination: {name!r}") from exc
+            if member.isfile():
+                total_bytes += max(0, int(member.size))
+                if total_bytes > max_total_bytes:
+                    raise SecurityError("Archive exceeds maximum allowed extracted size.")
+        for member in members:
+            target = (dest / member.name).resolve()
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                with src, target.open("wb") as out:
+                    shutil.copyfileobj(src, out, length=65536)
+                extracted.append(target)
+    return extracted
+
+
+def safe_extract_zip(
+    archive_path: Path | str,
+    dest_dir: Path | str,
+    *,
+    max_files: int = 5000,
+    max_total_bytes: int = 256 * 1024 * 1024,
+) -> list[Path]:
+    """Safely extract a zip archive while blocking traversal, symlinks, and zip bombs."""
+    dest = Path(dest_dir).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted: list[Path] = []
+    total_bytes = 0
+
+    with zipfile.ZipFile(archive_path, mode="r") as zf:
+        infos = zf.infolist()
+        if len(infos) > max_files:
+            raise SecurityError(f"Zip contains too many entries ({len(infos)} > {max_files}).")
+        for info in infos:
+            name = info.filename
+            if not name or name.startswith("/") or name.startswith("\\") or "\x00" in name:
+                raise SecurityError(f"Illegal zip entry path: {name!r}")
+            if ".." in Path(name).parts:
+                raise SecurityError(f"Zip path traversal rejected: {name!r}")
+            unix_mode = (info.external_attr >> 16) & 0o170000
+            if unix_mode == stat.S_IFLNK:
+                raise SecurityError(f"Zip symlink rejected: {name!r}")
+            target = (dest / name).resolve()
+            try:
+                target.relative_to(dest)
+            except ValueError as exc:
+                raise SecurityError(f"Zip entry escapes destination: {name!r}") from exc
+            if not info.is_dir():
+                total_bytes += max(0, int(info.file_size))
+                if total_bytes > max_total_bytes:
+                    raise SecurityError("Zip exceeds maximum allowed extracted size.")
+        for info in infos:
+            target = (dest / info.filename).resolve()
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, target.open("wb") as out:
+                    shutil.copyfileobj(src, out, length=65536)
+                extracted.append(target)
+    return extracted
+
+
+def compute_sha256(file_path: Path | str) -> str:
+    """Compute lowercase hexadecimal SHA-256 digest of a file."""
+    digest = hashlib.sha256()
+    with Path(file_path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_sha256(file_path: Path | str, expected_hex: str) -> bool:
+    """Verify a file matches an expected SHA-256 hex digest in constant time."""
+    expected = expected_hex.strip().lower()
+    if not _SHA256_HEX_RE.match(expected):
+        return False
+    actual = compute_sha256(file_path).lower()
+    return hmac.compare_digest(actual, expected)
+
+
+def parse_sha256sums(content: str) -> dict[str, str]:
+    """Parse a GNU ``sha256sum`` manifest into ``{filename: sha256_hex}``."""
+    mapping: dict[str, str] = {}
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"^([a-fA-F0-9]{64})\s+[* ]?(.+)$", line)
+        if not match:
+            continue
+        digest = match.group(1).lower()
+        filename = Path(match.group(2).strip()).name
+        if filename:
+            mapping[filename] = digest
+    return mapping
+
+
+@dataclass(frozen=True)
+class SignatureResult:
+    """Outcome of cryptographic detached signature verification."""
+
+    verified: bool
+    backend: str
+    message: str
+
+
+def verify_detached_signature(
+    data_path: Path | str,
+    sig_path: Path | str,
+    key_path: Path | str,
+    *,
+    backend: str = "auto",
+    expected_fingerprint: str | None = None,
+) -> SignatureResult:
+    """Verify a detached signature using ``openssl``, ``gpg``, or ``minisign``."""
+    data = Path(data_path)
+    sig = Path(sig_path)
+    key = Path(key_path)
+    if not data.is_file() or not sig.is_file() or not key.is_file():
+        return SignatureResult(False, backend, "Data, signature, or trusted public key is missing.")
+
+    chosen = backend.lower().strip()
+    if chosen == "auto":
+        suffix = sig.suffix.lower()
+        if suffix == ".asc" and shutil.which("gpg"):
+            chosen = "gpg"
+        elif suffix == ".minisig" and shutil.which("minisign"):
+            chosen = "minisign"
+        elif shutil.which("openssl"):
+            chosen = "openssl"
+        elif shutil.which("gpg"):
+            chosen = "gpg"
+        elif shutil.which("minisign"):
+            chosen = "minisign"
+        else:
+            return SignatureResult(
+                False,
+                "none",
+                "No signature verification tool found (install openssl, gpg, or minisign).",
+            )
+
+    if chosen == "openssl":
+        return _verify_openssl(data, sig, key)
+    if chosen == "gpg":
+        return _verify_gpg(data, sig, key, expected_fingerprint=expected_fingerprint)
+    if chosen == "minisign":
+        return _verify_minisign(data, sig, key)
+    return SignatureResult(False, chosen, f"Unsupported signature backend: {chosen}")
+
+
+def _verify_openssl(data: Path, sig: Path, key: Path) -> SignatureResult:
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return SignatureResult(False, "openssl", "openssl executable not found.")
+    # Works for Ed25519/Ed448 raw-input signatures (OpenSSL 3.x & 1.1.1).
+    attempts: list[list[str]] = [
+        [
+            openssl,
+            "pkeyutl",
+            "-verify",
+            "-pubin",
+            "-inkey",
+            str(key),
+            "-rawin",
+            "-in",
+            str(data),
+            "-sigfile",
+            str(sig),
+        ],
+        [
+            openssl,
+            "dgst",
+            "-sha256",
+            "-verify",
+            str(key),
+            "-signature",
+            str(sig),
+            str(data),
+        ],
+    ]
+    last_err = "Signature verification failed."
+    for cmd in attempts:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        except OSError as exc:
+            return SignatureResult(False, "openssl", f"Failed to execute openssl: {exc}")
+        if proc.returncode == 0:
+            return SignatureResult(True, "openssl", "Verified with OpenSSL public key.")
+        stderr = (proc.stderr or proc.stdout or "").strip()
+        if stderr:
+            last_err = stderr.splitlines()[-1]
+    return SignatureResult(False, "openssl", f"OpenSSL verification failed: {last_err}")
+
+
+def _verify_gpg(
+    data: Path,
+    sig: Path,
+    key: Path,
+    *,
+    expected_fingerprint: str | None = None,
+) -> SignatureResult:
+    gpg = shutil.which("gpg")
+    if not gpg:
+        return SignatureResult(False, "gpg", "gpg executable not found.")
+    with tempfile.TemporaryDirectory(prefix="repoflux-gpg-") as gpghome:
+        os.chmod(gpghome, 0o700)
+        imp = subprocess.run(
+            [gpg, "--homedir", gpghome, "--batch", "--import", str(key)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if imp.returncode != 0:
+            return SignatureResult(
+                False, "gpg", f"Failed to import trusted GPG key: {imp.stderr.strip()}"
+            )
+        ver = subprocess.run(
+            [
+                gpg,
+                "--homedir",
+                gpghome,
+                "--batch",
+                "--status-fd=1",
+                "--verify",
+                str(sig),
+                str(data),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if ver.returncode != 0 or "[GNUPG:] VALIDSIG " not in ver.stdout:
+            return SignatureResult(False, "gpg", "GPG signature is invalid.")
+        if expected_fingerprint:
+            want = re.sub(r"\s+", "", expected_fingerprint).upper()
+            matched = any(
+                want in line.upper()
+                for line in ver.stdout.splitlines()
+                if line.startswith("[GNUPG:] VALIDSIG ")
+            )
+            if not matched:
+                return SignatureResult(
+                    False,
+                    "gpg",
+                    "GPG signature key fingerprint does not match expected fingerprint.",
+                )
+        return SignatureResult(True, "gpg", "Verified with trusted GPG key.")
+
+
+def _verify_minisign(data: Path, sig: Path, key: Path) -> SignatureResult:
+    minisign = shutil.which("minisign")
+    if not minisign:
+        return SignatureResult(False, "minisign", "minisign executable not found.")
+    proc = subprocess.run(
+        [minisign, "-V", "-p", str(key), "-x", str(sig), "-m", str(data)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return SignatureResult(True, "minisign", "Verified with minisign public key.")
+    return SignatureResult(
+        False, "minisign", f"minisign verification failed: {proc.stderr.strip()}"
+    )
+
+
+def safe_dict_summary(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a dict with all string values scrubbed of secrets."""
+    cleaned: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            cleaned[k] = safe_dict_summary(v)
+        elif isinstance(v, list):
+            cleaned[k] = [redact_text(item) if isinstance(item, str) else item for item in v]
+        elif isinstance(v, str):
+            cleaned[k] = redact_text(v)
+        else:
+            cleaned[k] = v
+    return cleaned
+
+
+_ENC_MAGIC = b"RFENC1"  # 6-byte magic + 16-byte salt + 12-byte nonce + AES-256-GCM ciphertext/tag
+
+
+def has_authenticated_encryption() -> bool:
+    """Return True when ``cryptography`` is installed for authenticated credential encryption."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def encrypt_bytes(plaintext: bytes, passphrase: str) -> bytes:
+    """Encrypt *plaintext* with AES-256-GCM using a Scrypt-derived key.
+
+    Requires the ``cryptography`` library; raises ``SecurityError`` if unavailable.
+    Never falls back to unauthenticated or plaintext output.
+    """
+    if not passphrase or len(passphrase) < 8:
+        raise SecurityError("Backup encryption passphrase must be at least 8 characters long.")
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+    except ImportError as exc:
+        raise SecurityError(
+            "Encrypted credential backups require the `cryptography` package. "
+            "Install it via `pip install 'repoflux[security]'` (Termux: `pkg install python-cryptography`)."
+        ) from exc
+
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    kdf = Scrypt(salt=salt, length=32, n=2**14, r=8, p=1)
+    key = kdf.derive(passphrase.encode("utf-8"))
+    ct = AESGCM(key).encrypt(nonce, plaintext, associated_data=_ENC_MAGIC)
+    return _ENC_MAGIC + salt + nonce + ct
+
+
+def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
+    """Decrypt bytes created by :func:`encrypt_bytes`."""
+    if not passphrase:
+        raise SecurityError("A passphrase is required to decrypt encrypted credential backup.")
+    if not isinstance(blob, (bytes, bytearray)) or len(blob) < 6 + 16 + 12 + 16:
+        raise SecurityError("Encrypted backup payload is invalid or truncated.")
+    if bytes(blob[:6]) != _ENC_MAGIC:
+        raise SecurityError("Unsupported encrypted backup format header.")
+    try:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+    except ImportError as exc:
+        raise SecurityError(
+            "Decrypting credential backups requires the `cryptography` package. "
+            "Install it via `pip install 'repoflux[security]'` (Termux: `pkg install python-cryptography`)."
+        ) from exc
+
+    salt = bytes(blob[6:22])
+    nonce = bytes(blob[22:34])
+    ct = bytes(blob[34:])
+    kdf = Scrypt(salt=salt, length=32, n=2**14, r=8, p=1)
+    key = kdf.derive(passphrase.encode("utf-8"))
+    try:
+        return AESGCM(key).decrypt(nonce, ct, associated_data=_ENC_MAGIC)
+    except InvalidTag as exc:
+        raise SecurityError(
+            "Failed to decrypt credentials: wrong passphrase or tampered data."
+        ) from exc
+
+
+def sanitize_profile_name(name: str) -> str:
+    """Validate and normalize a GitHub token profile name to ``[A-Z0-9_]``."""
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "").strip()).strip("_").upper()
+    if not cleaned or len(cleaned) > 32:
+        raise SecurityError("Profile name must be 1-32 alphanumeric/underscore characters.")
+    return cleaned

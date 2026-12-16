@@ -1,0 +1,114 @@
+[build-system]
+requires = ["setuptools>=66.1.0", "wheel>=0.38.4"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repoflux"
+dynamic = ["version"]
+description = "RepoFlux is a lightweight, automated GitHub repository discovery engine for Termux and Linux featuring trending repository detection, genuine 9:16 screenshots, Telegram delivery, intelligent ranking, persistent duplicate prevention and secure software updates."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Dinesh Pathro", email = "mrdineshpathro@users.noreply.github.com" },
+]
+maintainers = [
+    { name = "Dinesh Pathro", email = "mrdineshpathro@users.noreply.github.com" },
+]
+keywords = [
+    "repoflux",
+    "termux",
+    "automation",
+    "cybersecurity",
+    "github-api",
+    "telegram-bot",
+    "ethical-hacking",
+    "bug-bounty",
+    "osint",
+    "repository-discovery",
+    "screenshots",
+    "sqlite",
+    "cli",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Android",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Version Control :: Git",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "requests>=2.31.0,<3.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+    "rich>=13.7.0,<15.0.0",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+security = [
+    "cryptography>=42.0.0",
+]
+image = [
+    "Pillow>=10.0.0,<12.0.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "bandit>=1.7.9",
+    "pip-audit>=2.7.3",
+    "build>=1.2.1",
+]
+
+[project.scripts]
+repoflux = "repoflux.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mrdineshpathro/RepoFlux"
+Repository = "https://github.com/mrdineshpathro/RepoFlux"
+Issues = "https://github.com/mrdineshpathro/RepoFlux/issues"
+Changelog = "https://github.com/mrdineshpathro/RepoFlux/blob/main/CHANGELOG.md"
+Funding = "https://buymeacoffee.com/mrdineshpathro"
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["repoflux*"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["repoflux", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "SIM"]
+ignore = [
+    "E501",
+    "S101",
+    "S603",
+    "S607",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108", "S310", "S104", "B017"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+
+[tool.bandit]
+targets = ["repoflux"]
+skips = ["B101", "B404", "B603"]

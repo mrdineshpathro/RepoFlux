@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in RepoFlux
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! **Never paste real GitHub tokens, Telegram bot tokens, or private `.env` files.**
+  - type: input
+    id: version
+    attributes:
+      label: RepoFlux Version
+      placeholder: "e.g. v1.0.0 (output of `repoflux version`)"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android Termux ARM64
+        - Kali Linux
+        - Debian / Ubuntu
+        - Other Linux
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `...`
+        2. Observe `...`
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted Output of `repoflux doctor` / Logs
+      render: text

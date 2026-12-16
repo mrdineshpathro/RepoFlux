@@ -1,0 +1,229 @@
+# RepoFlux v1.1.0 — Advanced Discovery & Automation Edition
+# Example runtime configuration (copy to ~/.local/share/repoflux/config/config.yaml).
+# Keep private tokens and chat IDs in ~/.local/share/repoflux/config/.env (NOT here).
+# Existing v1.0.0 config files are migrated automatically without losing user settings.
+
+config_version: 2
+application:
+  name: RepoFlux
+  timezone: Asia/Kolkata
+discovery:
+  enabled: true
+  mode: balanced
+  scan_interval_seconds: 21600
+  max_repositories_per_scan: 10
+  max_daily_deliveries: 40
+  minimum_stars: 10
+  exclude_forks: true
+  exclude_archived: true
+  exclude_disabled: true
+  exclude_empty: true
+  windows:
+  - 6h
+  - 12h
+  - 24h
+  - 48h
+  - 7d
+  - 30d
+  modes:
+  - daily_trending
+  - weekly_trending
+  - monthly_trending
+  - recently_created
+  - recently_updated
+  - fast_growing
+  - most_starred
+  - newly_released
+  - category
+  - hidden_gems
+  - high_potential
+  - popular_cybersecurity
+  - emerging_security
+  - new_bug_bounty
+  - ethical_hacking_pentest
+  - osint_repos
+  - defensive_security
+  - developer_automation
+  partition_large_queries: true
+  partition_threshold: 500
+  languages: []
+  topics: []
+  excluded_topics: []
+  excluded_owners: []
+  created_after: null
+  pushed_within_days: null
+  max_pages_per_query: 2
+  per_page: 30
+  release_enrichment_limit: 20
+  max_per_category_per_scan: 4
+ranking:
+  enabled: true
+  minimum_viral_score: 50
+  historical_tracking: true
+  viral_weights:
+    star_growth_velocity: 35.0
+    recent_activity: 15.0
+    fork_growth: 10.0
+    repository_freshness: 15.0
+    documentation_quality: 10.0
+    release_activity: 10.0
+    category_relevance: 5.0
+  viral_thresholds:
+    extreme: 90.0
+    high: 75.0
+    promising: 50.0
+    moderate: 25.0
+  weights:
+    total_stars: 1.0
+    observed_growth: 2.5
+    stars_velocity_estimated: 1.8
+    freshness: 1.5
+    forks: 0.7
+    recent_activity: 1.2
+    release_activity: 1.0
+    category_relevance: 1.4
+    repo_quality: 0.6
+hidden_gems:
+  enabled: true
+  minimum_stars: 5
+  maximum_stars: 500
+  max_age_days: 180
+  pushed_within_days: 30
+  require_readme: true
+  require_release: false
+  require_category_relevance: false
+  min_observed_growth: null
+  min_description_length: 15
+  min_size_kb: 5
+  minimum_gem_score: 35.0
+quality_filter:
+  enabled: true
+  exclude_abandoned: true
+  abandoned_days: 540
+  detect_mirrors: true
+  exclude_mirrors: false
+  exclude_tutorials: false
+  exclude_spam: true
+  exclude_missing_docs: false
+  exclude_misleading: true
+  require_selected_category: false
+  allowlist:
+    usernames: []
+    organizations: []
+    repositories: []
+    repo_ids: []
+    topics: []
+    keywords: []
+    languages: []
+  blocklist:
+    usernames: []
+    organizations: []
+    repositories: []
+    repo_ids: []
+    topics: []
+    keywords: []
+    languages: []
+watchlist:
+  enabled: true
+  scan_with_discovery: true
+  default_star_growth_threshold: 50
+  notify_via_telegram: false
+  max_events_per_scan: 25
+screenshot:
+  enabled: true
+  width: 1080
+  height: 1920
+  device_scale_factor: 2
+  format: png
+  theme: dark
+  preset: default
+  page_zoom: 1.0
+  dismiss_cookie_banner: true
+  reuse_browser: true
+  max_captures_per_browser: 15
+  timeout_seconds: 60
+  settle_seconds: 2.5
+  concurrency: 1
+  backend: auto
+  browser_executable: null
+  remote_url: null
+  no_sandbox: auto
+  max_retries: 2
+  min_file_bytes: 5000
+telegram:
+  enabled: true
+  inline_buttons: false
+  remote_commands: false
+  health_alerts: false
+  daily_reports: false
+  daily_report_hour: 21
+  send_as_document: true
+  bot_username: PostRepo_bot
+  authorized_chat_ids: []
+  authorized_user_ids: []
+  polling_interval_seconds: 5
+  delivery_delay_seconds: 1.5
+  timeout_seconds: 45
+performance:
+  battery_aware: true
+  low_battery_percent: 25
+  critical_battery_percent: 15
+  wifi_only: false
+  charging_only: false
+  max_memory_mb: 0
+  max_concurrent_requests: 2
+github:
+  api_base_url: https://api.github.com
+  active_profile: default
+  timeout_seconds: 30
+  cache_ttl_seconds: 1800
+  max_rate_limit_wait_seconds: 65
+  max_retries: 3
+database:
+  duplicate_prevention: true
+  stale_task_seconds: 600
+  max_queue_attempts: 5
+  observation_retention_days: 90
+  history_retention_days: 180
+  backup_before_migration: true
+storage:
+  repositories_dir: null
+  retention_days: 30
+  automatic_cleanup: false
+  max_screenshot_mb: 0
+  compress_archived_logs: true
+  scheduled_backup_enabled: false
+  scheduled_backup_interval_days: 7
+  scheduled_backup_keep: 5
+  min_free_disk_mb: 150
+  low_storage_alert_mb: 300
+  temp_max_age_hours: 24
+service:
+  automatic_restart: true
+  wake_lock: true
+  immediate_initial_scan: true
+  max_rapid_restarts: 5
+  rapid_restart_window_seconds: 300
+  restart_backoff_base_seconds: 5
+health:
+  enabled: true
+  automatic_recovery: true
+  check_interval_seconds: 300
+  scheduler_stall_seconds: 1800
+  max_recoveries_per_hour: 5
+updates:
+  repository: mrdineshpathro/RepoFlux
+  channel: stable
+  automatic_check: true
+  automatic_install: false
+  check_interval_seconds: 86400
+  require_signature: true
+  signature_backend: auto
+  trusted_key_path: null
+  expected_fingerprint: null
+logging:
+  level: INFO
+  rotation: true
+  max_bytes: 5242880
+  backup_count: 5
+  json_format: false

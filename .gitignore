@@ -1,0 +1,83 @@
+# Secrets and local runtime configuration
+.env
+.env.*
+!.env.example
+config.yaml
+config.local.yaml
+categories.yaml
+*.pem
+*.key
+*.asc
+*.gpg
+
+# Runtime data, databases, logs, screenshots, backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+logs/
+*.log
+backups/
+repositories/
+run/
+tmp/
+releases/
+*.pid
+*.lock
+
+# Python packaging and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Testing, linting, coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+
+# Release verification scratch
+release-artifacts/
+release-out/
+SHA256SUMS
+SHA256SUMS.*
+
+# Editors and OS artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
