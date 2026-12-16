@@ -322,10 +322,10 @@ def test_real_v1_0_0_to_v1_1_0_migration_preserves_data_and_creates_backup(tmp_p
         conn = sqlite3.connect(str(db_path))
         _migration_001_initial(conn)
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-12-10T00:00:00Z')"
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial_schema', '2026-12-10T00:00:00Z')"
         )
         conn.execute(
             """
