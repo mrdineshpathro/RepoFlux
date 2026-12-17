@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% if needs_setup %}Setup{% else %}Sign In{% endif %} — {{ app_name }}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/static/css/theme.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="auth-page" data-needs-setup="{{ '1' if needs_setup else '0' }}">
+  <main class="auth-card">
+    <img class="auth-logo" src="/static/images/logo.svg" alt="RepoFlux">
+    <p class="muted" style="text-align:center;margin:0 0 16px;">
+      v{{ version }} · {{ banner_edition }}<br>{{ tagline }}
+    </p>
+    <div id="auth-error" class="err-box hidden" role="alert"></div>
+    <form id="auth-form" autocomplete="on">
+      <div class="field mb-12">
+        <label for="username">Administrator Username</label>
+        <input class="input" id="username" name="username" type="text" required minlength="3" maxlength="32" autocomplete="username" placeholder="admin" autofocus>
+      </div>
+      <div class="field mb-12">
+        <label for="password">Password</label>
+        <input class="input" id="password" name="password" type="password" required minlength="8" maxlength="256" autocomplete="{% if needs_setup %}new-password{% else %}current-password{% endif %}" placeholder="Minimum 8 characters">
+      </div>
+      {% if needs_setup %}
+      <div class="field mb-12">
+        <label for="password-confirm">Confirm Password</label>
+        <input class="input" id="password-confirm" name="password_confirm" type="password" required minlength="8" maxlength="256" autocomplete="new-password">
+      </div>
+      <p class="muted mb-12">First-time setup: create a strong local administrator password. There is no default password.</p>
+      <button class="btn btn-primary" style="width:100%;" type="submit" id="auth-submit">Create Administrator Account</button>
+      {% else %}
+      <button class="btn btn-primary" style="width:100%;" type="submit" id="auth-submit">Sign In</button>
+      {% endif %}
+    </form>
+    <p class="muted mt-16" style="text-align:center;font-size:11px;">
+      Local access only by default · Forgot password? Run <code>repoflux web password-reset</code>
+    </p>
+  </main>
+  <script src="/static/js/login.js" defer></script>
+</body>
+</html>

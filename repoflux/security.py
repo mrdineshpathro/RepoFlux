@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -9,6 +10,7 @@ import ipaddress
 import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -37,6 +39,11 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|token)\s+)[^\s,'\";}]+"),
     re.compile(r"(?i)(\b(?:GITHUB_TOKEN(?:_[A-Z0-9_]+)?|TELEGRAM_BOT_TOKEN)\s*=\s*)[^\s'\"#]+"),
+    re.compile(r"(?i)(\b(?:set-cookie|cookie|x-csrf-token)\s*[:=]\s*)[^\r\n]+"),
+    re.compile(r"(?i)(\b(?:rf_session|csrf_token)\s*=\s*)[^\s;,\"'}]+"),
+    re.compile(
+        r"(?i)([\"']?(?:password|passphrase|password_hash|session_token)[\"']?\s*[:=]\s*[\"'])[^\"']+"
+    ),
 )
 
 ALLOWED_GITHUB_RELEASE_HOSTS = frozenset(
@@ -850,3 +857,136 @@ def sanitize_profile_name(name: str) -> str:
     if not cleaned or len(cleaned) > 32:
         raise SecurityError("Profile name must be 1-32 alphanumeric/underscore characters.")
     return cleaned
+
+
+_PASSWORD_SCHEME = "scrypt"  # noqa: S105  # nosec B105
+_PASSWORD_SCRYPT_N = 16384  # 16 MiB — memory-hard yet safe on Android Termux
+_PASSWORD_SCRYPT_R = 8
+_PASSWORD_SCRYPT_P = 1
+_PASSWORD_DKLEN = 32
+_PASSWORD_MIN_LEN = 8
+_PASSWORD_MAX_LEN = 256
+
+
+def hash_password(password: str, *, n: int = _PASSWORD_SCRYPT_N) -> str:
+    """Hash an administrator password with stdlib ``hashlib.scrypt`` and a 128-bit random salt."""
+    if not isinstance(password, str):
+        raise SecurityError("Password must be a string.")
+    if len(password) < _PASSWORD_MIN_LEN:
+        raise SecurityError(f"Password must be at least {_PASSWORD_MIN_LEN} characters long.")
+    if len(password) > _PASSWORD_MAX_LEN:
+        raise SecurityError(f"Password must be at most {_PASSWORD_MAX_LEN} characters long.")
+    salt = secrets.token_bytes(16)
+    r, p = _PASSWORD_SCRYPT_R, _PASSWORD_SCRYPT_P
+    maxmem = max(32 * 1024 * 1024, 256 * r * n)
+    digest = hashlib.scrypt(
+        password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=maxmem, dklen=_PASSWORD_DKLEN
+    )
+    salt_b64 = base64.urlsafe_b64encode(salt).decode("ascii")
+    dig_b64 = base64.urlsafe_b64encode(digest).decode("ascii")
+    return f"{_PASSWORD_SCHEME}${n}${r}${p}${salt_b64}${dig_b64}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify *password* against a stored ``scrypt`` hash in constant time."""
+    if not isinstance(password, str) or not isinstance(stored_hash, str):
+        return False
+    if not password or len(password) > _PASSWORD_MAX_LEN:
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 6 or parts[0] != _PASSWORD_SCHEME:
+        return False
+    try:
+        n = int(parts[1])
+        r = int(parts[2])
+        p = int(parts[3])
+        if n < 1024 or n > 2**18 or r < 1 or r > 32 or p < 1 or p > 16:
+            return False
+        salt = base64.urlsafe_b64decode(parts[4].encode("ascii"))
+        expected = base64.urlsafe_b64decode(parts[5].encode("ascii"))
+        maxmem = max(32 * 1024 * 1024, 256 * r * n)
+        derived = hashlib.scrypt(
+            password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=maxmem, dklen=len(expected)
+        )
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return hmac.compare_digest(derived, expected)
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Return True when *host* resolves syntactically to a loopback bind address."""
+    cleaned = str(host or "").strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if cleaned in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def mask_secret(value: str | None, *, visible_tail: int = 4) -> str:
+    """Return a masked display string showing at most the last *visible_tail* characters."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= visible_tail + 2:
+        return "•" * len(raw)
+    return "••••••••" + raw[-visible_tail:]
+
+
+_SENSITIVE_KEY_TOKENS = (
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "token",
+    "cookie",
+    "authorization",
+    "api_key",
+    "apikey",
+    "csrf",
+    "session_id",
+    "private_key",
+)
+_SAFE_KEY_SUFFIXES = (
+    "_configured",
+    "_required",
+    "_enabled",
+    "_masked",
+    "_count",
+    "_seconds",
+    "_minutes",
+    "_at",
+    "_url",
+    "_path",
+    "_label",
+    "_type",
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    lk = key.strip().lower()
+    if lk.endswith(_SAFE_KEY_SUFFIXES):
+        return False
+    return any(tok in lk for tok in _SENSITIVE_KEY_TOKENS)
+
+
+def redact_mapping(value: Any, redactor: SecretRedactor | None = None) -> Any:
+    """Recursively redact secrets inside JSON-like containers without mutating the input."""
+    active = redactor or GLOBAL_REDACTOR
+    if isinstance(value, str):
+        return active.redact(value)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            sk = str(k)
+            if _is_sensitive_key(sk) and isinstance(v, str) and v:
+                out[sk] = "[REDACTED]"
+            else:
+                out[sk] = redact_mapping(v, active)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_mapping(item, active) for item in value]
+    return value

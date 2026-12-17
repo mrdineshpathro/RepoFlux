@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" width="760" height="200" role="img" aria-label="RepoFlux Logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="55%" stop-color="#12182d"/>
+      <stop offset="100%" stop-color="#0e1424"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="iconGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="756" height="196" rx="18" fill="url(#bgGrad)" stroke="url(#accentGrad)" stroke-width="2.5"/>
+
+  <!-- Subtle grid accent -->
+  <g stroke="#22d3ee" stroke-opacity="0.08" stroke-width="1">
+    <line x1="0" y1="50" x2="760" y2="50"/>
+    <line x1="0" y1="100" x2="760" y2="100"/>
+    <line x1="0" y1="150" x2="760" y2="150"/>
+    <line x1="190" y1="0" x2="190" y2="200"/>
+    <line x1="380" y1="0" x2="380" y2="200"/>
+    <line x1="570" y1="0" x2="570" y2="200"/>
+  </g>
+
+  <!-- Flux / vertical frame glyph -->
+  <g transform="translate(52, 34)">
+    <rect x="0" y="0" width="90" height="132" rx="12" fill="#090d1a" stroke="url(#iconGrad)" stroke-width="3"/>
+    <rect x="12" y="14" width="66" height="10" rx="4" fill="#22d3ee" fill-opacity="0.85"/>
+    <rect x="12" y="34" width="44" height="7" rx="3.5" fill="#e2e8f0" fill-opacity="0.8"/>
+    <rect x="12" y="48" width="60" height="6" rx="3" fill="#94a3b8" fill-opacity="0.5"/>
+    <!-- Git branch + flow arrows -->
+    <circle cx="28" cy="78" r="7" fill="#090d1a" stroke="#22c55e" stroke-width="3"/>
+    <circle cx="62" cy="78" r="7" fill="#090d1a" stroke="#a855f7" stroke-width="3"/>
+    <circle cx="45" cy="108" r="7" fill="#22d3ee"/>
+    <path d="M28 85 C28 98, 45 95, 45 101" fill="none" stroke="#22c55e" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M62 85 C62 98, 45 95, 45 101" fill="none" stroke="#a855f7" stroke-width="2.8" stroke-linecap="round"/>
+    <!-- Signal arcs -->
+    <path d="M100 44 C112 56, 112 76, 100 88" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round"/>
+    <path d="M111 32 C129 50, 129 82, 111 100" fill="none" stroke="#22c55e" stroke-width="3" stroke-linecap="round" stroke-opacity="0.85"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="206" y="96" font-family="'JetBrains Mono', 'Fira Code', 'DejaVu Sans Mono', monospace" font-size="64" font-weight="800" letter-spacing="2" fill="#f8fafc">
+    Repo<tspan fill="url(#accentGrad)">Flux</tspan>
+  </text>
+
+  <!-- Tagline -->
+  <text x="210" y="132" font-family="'Inter', 'Segoe UI', 'DejaVu Sans', sans-serif" font-size="18" font-weight="500" letter-spacing="2.4" fill="#22d3ee">
+    DISCOVER. CAPTURE. DELIVER. REPEAT.
+  </text>
+
+  <!-- Version & platform badges -->
+  <rect x="210" y="148" width="76" height="24" rx="12" fill="#16213a" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="248" y="164" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#22c55e">v1.3.0</text>
+
+  <rect x="296" y="148" width="128" height="24" rx="12" fill="#16213a" stroke="#a855f7" stroke-width="1.2"/>
+  <text x="360" y="164" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="600" fill="#d8b4fe">TERMUX · LINUX</text>
+
+  <rect x="434" y="148" width="108" height="24" rx="12" fill="#16213a" stroke="#22d3ee" stroke-width="1.2"/>
+  <text x="488" y="164" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="600" fill="#67e8f9">MIT LICENSE</text>
+</svg>

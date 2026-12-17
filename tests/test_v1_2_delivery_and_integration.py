@@ -267,8 +267,8 @@ def test_telegram_v3_resume_never_duplicates_sent_link_and_handles_uncertain(
 
 
 def test_real_v1_1_0_to_v1_2_0_migration_preserves_delivered_repo(tmp_path: Path) -> None:
-    assert CURRENT_CONFIG_VERSION == 3
-    assert LATEST_SCHEMA_VERSION == 3
+    assert CURRENT_CONFIG_VERSION == 4
+    assert LATEST_SCHEMA_VERSION == 4
     assert len(PIPELINE_STAGES) == 18
 
     home = tmp_path / "home"
@@ -307,7 +307,7 @@ def test_real_v1_1_0_to_v1_2_0_migration_preserves_delivered_repo(tmp_path: Path
 
     db = Database(db_path)
     applied = db.initialize(backup_before_migration=True)
-    assert applied == [3]
+    assert applied == [3, 4]
     repo = db.get_repository(515151)
     assert repo is not None
     assert repo["delivery_status"] == "delivered"
@@ -323,7 +323,7 @@ def test_real_v1_1_0_to_v1_2_0_migration_preserves_delivered_repo(tmp_path: Path
             "performance": {"wifi_only": True, "charging_only": True},
         }
     )
-    assert changed is True and migrated["config_version"] == 3
+    assert changed is True and migrated["config_version"] == 4
     assert migrated["discovery"]["minimum_stars"] == 99
     assert migrated["performance"]["wifi_only_upload"] is True
     assert migrated["performance"]["charging_only_capture"] is True
@@ -362,8 +362,8 @@ def test_telegram_26_commands_and_strict_arg_validation(
 def test_cli_v1_2_commands_local_only_default_and_dashboard_views(
     rf_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert get_version() == "1.2.0"
-    assert "Full Repository Capture" in EDITION
+    assert get_version() == "1.3.0"
+    assert "Professional Web Dashboard" in EDITION
     assert BANNER_EDITION in render_plain_banner()
 
     # capture-mode & delivery-mode
@@ -465,7 +465,7 @@ def test_termux_policies_fluxguard_recovery_and_config_example(
 ) -> None:
     # config.example.yaml matches schema & validates cleanly.
     ex = yaml.safe_load(Path("config.example.yaml").read_text(encoding="utf-8"))
-    assert ex["config_version"] == 3
+    assert ex["config_version"] == 4
     validate_config(ex)
 
     # Termux charging_only_capture & wifi_only_upload policies.

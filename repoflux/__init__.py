@@ -7,8 +7,8 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
 APP_NAME = "RepoFlux"
-EDITION = "Full Repository Capture & Smart Folder Delivery"
-BANNER_EDITION = "Full Repository Capture Edition"
+EDITION = "Professional Web Dashboard & Centralized Control"
+BANNER_EDITION = "Professional Web Dashboard Edition"
 TAGLINE = "Discover. Capture. Deliver. Repeat."
 DEVELOPER = "Dinesh Pathro"
 GITHUB_PROFILE = "https://github.com/mrdineshpathro"
@@ -42,6 +42,7 @@ __version__ = get_version()
 
 __all__ = [
     "APP_NAME",
+    "BANNER_EDITION",
     "DEFAULT_BOT_USERNAME",
     "DEVELOPER",
     "EDITION",

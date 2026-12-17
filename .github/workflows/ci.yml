@@ -39,10 +39,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install -e ".[dev,security,image]"
+          python -m pip install -e ".[dev,web,security,image]"
 
       - name: Check shell script syntax
         run: bash -n scripts/*.sh
+
+      - name: Check bundled web JavaScript syntax
+        run: |
+          for f in repoflux/web/static/js/*.js repoflux/web/static/service-worker.js; do
+            node --check "$f"
+          done
 
       - name: Ruff lint
         run: ruff check repoflux tests
@@ -54,7 +60,20 @@ jobs:
         run: pytest -v
 
       - name: Build distribution artifacts
-        run: python -m build
+        run: |
+          python -m build
+          python - <<'PY'
+          import glob, zipfile
+          wheels = glob.glob("dist/repoflux-*.whl")
+          assert wheels, "No wheel built"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          assert "repoflux/web/templates/base.html" in names, "Missing web templates in wheel"
+          assert "repoflux/web/static/js/app.js" in names, "Missing web JS in wheel"
+          assert "repoflux/web/static/css/app.css" in names, "Missing web CSS in wheel"
+          assert "repoflux/web/static/manifest.json" in names, "Missing PWA manifest in wheel"
+          print(f"Verified wheel {wheels[0]} ({len(names)} entries)")
+          PY
 
   security-audit:
     name: Security Scan & Dependency Audit
