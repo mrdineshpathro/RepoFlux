@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +24,7 @@ from repoflux.web.dependencies import client_ip, get_runtime, require_auth, requ
 from repoflux.web.schemas import CaptureSettingsUpdate, ManualCaptureRequest
 from repoflux.web.state import ALLOWED_IMAGE_SUFFIXES, WebRuntime, is_safe_contained_file
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/screenshots", tags=["screenshots"])
 
 
@@ -371,18 +373,20 @@ def start_manual_capture(
                 )
             runtime.events.emit("capture.completed" if bundle.success else "capture.failed", out)
             return out
-        except Exception as exc:
+        except Exception:
+            logger.exception("Manual capture failed for %s", canonical)
+            msg = "Manual capture failed. Check logs for details."
             with runtime._job_lock:
                 runtime.capture_state.update(
                     {
                         "running": False,
                         "stage": "failed",
                         "finished_at": utc_now_iso(),
-                        "last_error": str(exc),
+                        "last_error": msg,
                     }
                 )
-            runtime.events.emit("capture.failed", {"url": canonical, "error": str(exc)})
-            return {"success": False, "url": canonical, "error": str(exc)}
+            runtime.events.emit("capture.failed", {"url": canonical, "error": msg})
+            return {"success": False, "url": canonical, "error": msg}
         finally:
             if hasattr(cap_mgr, "close"):
                 cap_mgr.close()

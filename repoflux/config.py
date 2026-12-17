@@ -18,7 +18,6 @@ from repoflux.security import (
     SecurityError,
     ensure_private_dir,
     is_loopback_host,
-    mask_secret,
     parse_env_file,
     sanitize_profile_name,
     validate_github_repo_slug,
@@ -680,22 +679,23 @@ class RepoFluxConfig:
     def to_safe_dict(self) -> dict[str, Any]:
         """Return a deep copy of config excluding all secret credentials."""
         safe = deepcopy(self.data)
+        has_github_token = bool(self.active_github_token())
+        has_telegram_token = bool(self.credentials.telegram_bot_token)
+        has_telegram_chat_id = bool(self.credentials.telegram_chat_id)
         safe["_runtime"] = {
             "home": str(self.paths.home),
             "repositories_dir": str(self.paths.repositories_dir),
             "packages_dir": str(self.paths.packages_dir),
             "config_file": str(self.paths.config_file),
             "env_file_present": self.paths.env_file.is_file(),
-            "github_token_configured": bool(self.active_github_token()),
-            "github_token_masked": mask_secret(self.active_github_token()),
+            "github_token_configured": has_github_token,
+            "github_token_masked": "••••••••" if has_github_token else "",
             "github_active_profile": str(self.github.get("active_profile", "default")),
             "github_token_profiles": sorted(self.credentials.github_tokens.keys()),
-            "telegram_bot_token_configured": bool(self.credentials.telegram_bot_token),
-            "telegram_bot_token_masked": mask_secret(self.credentials.telegram_bot_token),
-            "telegram_chat_id_configured": bool(self.credentials.telegram_chat_id),
-            "telegram_chat_id_masked": mask_secret(
-                self.credentials.telegram_chat_id, visible_tail=3
-            ),
+            "telegram_bot_token_configured": has_telegram_token,
+            "telegram_bot_token_masked": "••••••••" if has_telegram_token else "",
+            "telegram_chat_id_configured": has_telegram_chat_id,
+            "telegram_chat_id_masked": "••••••••" if has_telegram_chat_id else "",
             "telegram_bot_username": self.credentials.telegram_bot_username,
         }
         return safe

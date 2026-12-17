@@ -20,6 +20,7 @@ from repoflux.utils import utc_now_iso
 from repoflux.web.auth import AuthService
 from repoflux.web.events import FluxEvents, WebLogHandler
 
+logger = logging.getLogger(__name__)
 ALLOWED_REPO_FILE_SUFFIXES = frozenset({".png", ".txt"})
 ALLOWED_IMAGE_SUFFIXES = frozenset({".png"})
 
@@ -388,12 +389,14 @@ class WebRuntime:
                     )
                 self.events.emit("discovery.completed", {"status": "completed", "summary": sdict})
                 self.events.emit("queue.updated", {"source": "scan"})
-            except Exception as exc:
+            except Exception:
+                logger.exception("Web-triggered discovery scan failed.")
+                msg = "Discovery scan failed. Check logs for details."
                 with self._job_lock:
                     self.scan_state["running"] = False
                     self.scan_state["finished_at"] = utc_now_iso()
-                    self.scan_state["last_error"] = str(exc)
-                self.events.emit("discovery.completed", {"status": "failed", "error": str(exc)})
+                    self.scan_state["last_error"] = msg
+                self.events.emit("discovery.completed", {"status": "failed", "error": msg})
             finally:
                 scan_lock.release()
 
@@ -426,10 +429,11 @@ class WebRuntime:
             self._github_rate_ts = now_m
             return dict(data)
         except Exception as exc:
+            logger.warning("GitHub rate-limit query failed: %s", exc)
             return {
                 "available": False,
                 "authenticated": bool(self.config.active_github_token()),
-                "detail": str(exc),
+                "detail": "Unable to query GitHub API rate limit.",
             }
         finally:
             if hasattr(client, "close"):

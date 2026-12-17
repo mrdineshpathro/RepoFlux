@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
@@ -22,6 +23,7 @@ from repoflux.web.dependencies import client_ip, get_runtime, require_auth, requ
 from repoflux.web.schemas import BackupCreateRequest, BackupRestoreRequest
 from repoflux.web.state import WebRuntime
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/backups", tags=["backups"])
 
 
@@ -106,7 +108,12 @@ def verify_backup_endpoint(
         with TemporaryDirectory(prefix="verify-", dir=runtime.config.paths.tmp_dir) as td:
             meta = verify_backup(resolved, work_dir=Path(td))
     except (BackupError, SecurityError) as exc:
-        return {"valid": False, "filename": resolved.name, "error": str(exc)}
+        logger.warning("Backup verification failed for %s: %s", resolved.name, exc)
+        return {
+            "valid": False,
+            "filename": resolved.name,
+            "error": "Backup verification failed.",
+        }
     return {"valid": True, "filename": resolved.name, "metadata": meta}
 
 

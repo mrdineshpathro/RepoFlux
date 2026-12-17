@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from repoflux.config import ConfigError, validate_config
 from repoflux.delivery.delivery_queue import DeliveryQueueManager
-from repoflux.security import GLOBAL_REDACTOR, mask_secret
+from repoflux.security import GLOBAL_REDACTOR
 from repoflux.web.auth import AuthenticatedSession
 from repoflux.web.dependencies import client_ip, get_runtime, require_auth, require_csrf
 from repoflux.web.schemas import QueueRetryRequest, TelegramConfigUpdate, TelegramTestRequest
@@ -25,14 +25,16 @@ def telegram_status(
     cfg = runtime.config
     counts = runtime.db.get_overview_counts()
     latest = runtime.db.get_latest_delivered()
+    has_bot_token = bool(cfg.credentials.telegram_bot_token)
+    has_chat_id = bool(cfg.credentials.telegram_chat_id)
     return {
         "enabled": bool(cfg.telegram.get("enabled", True)),
         "paused": runtime.db.get_state("delivery_paused", "false") == "true",
         "bot_username": cfg.credentials.telegram_bot_username,
-        "bot_token_configured": bool(cfg.credentials.telegram_bot_token),
-        "bot_token_masked": mask_secret(cfg.credentials.telegram_bot_token),
-        "chat_id_configured": bool(cfg.credentials.telegram_chat_id),
-        "chat_id_masked": mask_secret(cfg.credentials.telegram_chat_id, visible_tail=3),
+        "bot_token_configured": has_bot_token,
+        "bot_token_masked": "••••••••" if has_bot_token else "",
+        "chat_id_configured": has_chat_id,
+        "chat_id_masked": "••••••••" if has_chat_id else "",
         "delivery_mode": cfg.telegram.get("delivery_mode", "folder"),
         "send_link_separately": bool(cfg.telegram.get("send_link_separately", True)),
         "send_zip_archive": bool(cfg.telegram.get("send_zip_archive", True)),

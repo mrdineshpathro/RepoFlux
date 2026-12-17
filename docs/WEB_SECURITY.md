@@ -37,7 +37,7 @@ RepoFlux is designed to be safe by default on personal Android devices (Termux) 
 
 ## Secrets, Filesystem & Real-Time Streams
 
-- **Secret isolation:** Stored `GITHUB_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID` are **never** returned in `GET /api/v1/settings` or `GET /api/v1/telegram/status` (only configured flags and masked prefixes/suffixes). Log streams, log downloads, `FluxEvents` payloads, and `repoflux web logs` run through `repoflux.security.redact_text` / `redact_mapping`.
+- **Secret isolation:** Stored `GITHUB_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID` are **never** returned in `GET /api/v1/settings` or `GET /api/v1/telegram/status` (only configured flags and fixed masked placeholders — no secret characters are returned). Log streams, log downloads, `FluxEvents` payloads, and `repoflux web logs` run through `repoflux.security.redact_text` / `redact_mapping`.
 - **Containment & anti-traversal:** Screenshot, folder-file, package, and backup routes resolve paths exclusively within their respective configured runtime directories using `is_safe_contained_file`, rejecting `..`, absolute paths, null bytes, and symlinks pointing outside the allowed root. Unrestricted filesystem browsing is never exposed.
 - **No arbitrary shell or remote scripts:** Every action invokes typed internal Python services directly. Update installs verify SHA-256 checksums and (by default) detached cryptographic signatures before applying.
 - **Authenticated bounded streams:** Both `/api/v1/events/stream` and `/api/v1/logs/stream` require a valid session cookie and use bounded per-client queues to prevent memory exhaustion on low-RAM Android devices.
