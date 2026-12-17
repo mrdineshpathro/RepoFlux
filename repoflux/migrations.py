@@ -511,9 +511,308 @@ def _migration_002_v1_1_0(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_003_v1_2_0(conn: sqlite3.Connection) -> None:
+    """Upgrade schema from v2 (v1.1.0) to v3 (v1.2.0 — Full Repository Capture & Smart Folder Delivery)."""
+    repo_cols = {row[1] for row in conn.execute("PRAGMA table_info(repositories)").fetchall()}
+    add_repo_cols = [
+        ("capture_mode", "TEXT"),
+        ("full_screenshot_path", "TEXT"),
+        ("package_path", "TEXT"),
+        ("screenshot_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("pipeline_stage", "TEXT NOT NULL DEFAULT 'discovered'"),
+        ("link_message_id", "INTEGER"),
+        ("archive_message_id", "INTEGER"),
+    ]
+    for col_name, col_def in add_repo_cols:
+        if col_name not in repo_cols:
+            conn.execute(f"ALTER TABLE repositories ADD COLUMN {col_name} {col_def}")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS capture_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_id INTEGER NOT NULL,
+            full_name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            capture_mode TEXT NOT NULL DEFAULT 'combined',
+            theme TEXT NOT NULL DEFAULT 'dark',
+            status TEXT NOT NULL DEFAULT 'pending',
+            stage TEXT NOT NULL DEFAULT 'discovered',
+            page_height INTEGER NOT NULL DEFAULT 0,
+            viewport_width INTEGER NOT NULL DEFAULT 1080,
+            viewport_height INTEGER NOT NULL DEFAULT 1920,
+            expected_screenshots INTEGER,
+            captured_screenshots INTEGER NOT NULL DEFAULT 0,
+            full_page_path TEXT,
+            full_page_available INTEGER NOT NULL DEFAULT 0,
+            incomplete INTEGER NOT NULL DEFAULT 0,
+            incomplete_reason TEXT,
+            folder_path TEXT,
+            content_fingerprint TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_capture_jobs_github ON capture_jobs(github_id, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_capture_jobs_status ON capture_jobs(status, updated_at DESC)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS capture_pages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL,
+            github_id INTEGER NOT NULL,
+            page_kind TEXT NOT NULL DEFAULT 'landing',
+            url TEXT NOT NULL,
+            final_url TEXT,
+            http_status INTEGER,
+            page_height INTEGER NOT NULL DEFAULT 0,
+            width INTEGER NOT NULL DEFAULT 0,
+            full_page_path TEXT,
+            full_page_available INTEGER NOT NULL DEFAULT 0,
+            segment_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            incomplete INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            captured_at TEXT NOT NULL,
+            FOREIGN KEY (job_id) REFERENCES capture_jobs(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_capture_pages_job ON capture_pages(job_id, page_kind)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS screenshot_segments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL,
+            page_id INTEGER,
+            github_id INTEGER NOT NULL,
+            page_kind TEXT NOT NULL DEFAULT 'landing',
+            segment_kind TEXT NOT NULL DEFAULT 'slice',
+            sequence_num INTEGER NOT NULL,
+            file_path TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            y_offset INTEGER NOT NULL DEFAULT 0,
+            overlap_px INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            dhash TEXT,
+            status TEXT NOT NULL DEFAULT 'captured',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (job_id) REFERENCES capture_jobs(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_screenshot_segments_job ON screenshot_segments(job_id, segment_kind, sequence_num)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_screenshot_segments_github ON screenshot_segments(github_id, id DESC)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS screenshot_validation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER,
+            github_id INTEGER NOT NULL,
+            segment_id INTEGER,
+            file_path TEXT NOT NULL,
+            valid INTEGER NOT NULL DEFAULT 0,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            stddev REAL NOT NULL DEFAULT 0.0,
+            mean_luminance REAL,
+            unique_colors INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            dhash TEXT,
+            similarity_prev REAL,
+            reason TEXT,
+            checked_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_screenshot_validation_job ON screenshot_validation(job_id, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_screenshot_validation_github ON screenshot_validation(github_id, id DESC)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS repository_packages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_id INTEGER NOT NULL,
+            job_id INTEGER,
+            full_name TEXT NOT NULL,
+            folder_path TEXT NOT NULL,
+            package_path TEXT NOT NULL,
+            format TEXT NOT NULL DEFAULT 'zip',
+            total_size_bytes INTEGER NOT NULL DEFAULT 0,
+            file_count INTEGER NOT NULL DEFAULT 0,
+            part_count INTEGER NOT NULL DEFAULT 1,
+            sha256 TEXT,
+            verified INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_repository_packages_github ON repository_packages(github_id, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_repository_packages_status ON repository_packages(status, updated_at DESC)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS package_parts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            package_id INTEGER NOT NULL,
+            github_id INTEGER NOT NULL,
+            part_number INTEGER NOT NULL,
+            total_parts INTEGER NOT NULL DEFAULT 1,
+            file_path TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            file_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ready',
+            telegram_message_id INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(package_id, part_number),
+            FOREIGN KEY (package_id) REFERENCES repository_packages(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_package_parts_github ON package_parts(github_id, part_number)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS delivery_components (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_id INTEGER NOT NULL,
+            job_id INTEGER,
+            package_id INTEGER,
+            component_type TEXT NOT NULL,
+            component_key TEXT NOT NULL,
+            sequence_num INTEGER NOT NULL DEFAULT 0,
+            file_path TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            telegram_chat_id TEXT,
+            telegram_message_id INTEGER,
+            reply_to_message_id INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            delivered_at TEXT,
+            updated_at TEXT NOT NULL,
+            UNIQUE(github_id, component_key)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_delivery_components_github ON delivery_components(github_id, sequence_num)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_delivery_components_status ON delivery_components(status, updated_at)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS upload_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_id INTEGER NOT NULL,
+            component_id INTEGER,
+            component_type TEXT NOT NULL,
+            component_key TEXT,
+            file_path TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            telegram_chat_id TEXT,
+            telegram_message_id INTEGER,
+            outcome TEXT NOT NULL,
+            http_status INTEGER,
+            error TEXT,
+            recorded_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_upload_history_github ON upload_history(github_id, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_upload_history_recorded ON upload_history(recorded_at DESC)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS capture_checkpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_id INTEGER NOT NULL,
+            job_id INTEGER,
+            page_kind TEXT NOT NULL DEFAULT 'landing',
+            url TEXT NOT NULL,
+            content_fingerprint TEXT,
+            last_y_offset INTEGER NOT NULL DEFAULT 0,
+            last_segment_num INTEGER NOT NULL DEFAULT 0,
+            page_height INTEGER NOT NULL DEFAULT 0,
+            viewport_width INTEGER NOT NULL DEFAULT 1080,
+            viewport_height INTEGER NOT NULL DEFAULT 1920,
+            theme TEXT NOT NULL DEFAULT 'dark',
+            capture_mode TEXT NOT NULL DEFAULT 'combined',
+            state_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            UNIQUE(github_id, page_kind)
+        )
+        """
+    )
+
+    # Backfill pipeline_stage for existing repositories so delivered v1.0/v1.1 repos are never resent.
+    conn.execute(
+        """
+        UPDATE repositories
+        SET pipeline_stage = CASE
+            WHEN delivery_status = 'delivered' THEN 'fully_delivered'
+            WHEN delivery_status = 'uncertain' THEN 'delivery_uncertain'
+            WHEN delivery_status = 'in_progress' THEN 'archive_delivery_pending'
+            WHEN delivery_status = 'pending' THEN 'link_delivery_pending'
+            WHEN delivery_status = 'failed' OR screenshot_status = 'failed' THEN 'failed'
+            WHEN screenshot_status IN ('pending', 'in_progress') THEN 'awaiting_browser'
+            WHEN screenshot_status = 'captured' THEN 'folder_creation'
+            ELSE 'discovered'
+        END,
+        link_message_id = COALESCE(link_message_id, telegram_message_id)
+        WHERE pipeline_stage IS NULL OR pipeline_stage = 'discovered'
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", apply=_migration_001_initial),
     Migration(version=2, name="v1_1_0_advanced_schema", apply=_migration_002_v1_1_0),
+    Migration(version=3, name="v1_2_0_full_capture_delivery", apply=_migration_003_v1_2_0),
 ]
 
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version

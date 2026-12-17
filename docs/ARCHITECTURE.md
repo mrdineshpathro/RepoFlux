@@ -97,3 +97,13 @@ SQLite `schema_version: 2` (`repoflux/migrations.py`) adds `delivery_queue`, `de
 ## Future Extensibility
 
 Core components (discovery client, screenshot backend, notification delivery, dashboard renderer, and versioned migrations) are cleanly separated by module boundaries so future roadmap releases (local web UI in v1.2, Docker/RPi in v1.3, GitLab/Codeberg in v1.4, Discord/webhooks in v1.5, plugins in v2.0) can be added incrementally without rewriting existing storage or pipeline contracts.
+
+---
+
+## v1.2.0 Subpackages & Schema v3
+
+- `repoflux/capture/` (**FluxCapture V3**): `_png.py` (Pillow + pure-Python stdlib 8-bit PNG codec), `browser.py` (isolated CDP sessions + `diagnose_browser`), `auto_scroll.py`, `full_page.py`, `stitch.py`, `vertical_split.py` (**FluxSlice**), `image_validator.py` (**FluxQuality**), `capture_resume.py`, `capture_manager.py`.
+- `repoflux/packaging/` (**FluxPack**): `folder_manager.py` (date-wise `repositories/YYYY-MM-DD/<owner>_<repo>_<id>/` + legacy flat lookup), `archive_validator.py` (CRC, SHA-256, ZipSlip/symlink blocking, secret exclusion), `archive_splitter.py` (multi-part ZIPs + lossless PNG optimization), `zip_builder.py`.
+- `repoflux/delivery/` (**Telegram Smart Folder Delivery V3**): `delivery_tracker.py`, `upload_resume.py`, `telegram_sender.py`, `delivery_queue.py`.
+- **SQLite Schema v3** adds 7 columns on `repositories` (`capture_mode`, `full_screenshot_path`, `package_path`, `screenshot_count`, `pipeline_stage`, `link_message_id`, `archive_message_id`) and 9 tables: `capture_jobs`, `capture_pages`, `screenshot_segments`, `screenshot_validation`, `repository_packages`, `package_parts`, `delivery_components`, `upload_history`, `capture_checkpoints`.
+- **18-stage pipeline:** `discovered`, `awaiting_browser`, `page_loading`, `auto_scrolling`, `full_page_capture`, `vertical_screenshot_generation`, `screenshot_validation`, `folder_creation`, `zip_packaging`, `link_delivery_pending`, `link_delivered`, `archive_delivery_pending`, `archive_delivered`, `preview_delivery_pending`, `fully_delivered`, `retry_scheduled`, `delivery_uncertain`, `failed`.

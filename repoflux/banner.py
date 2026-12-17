@@ -10,8 +10,8 @@ from rich.text import Text
 
 from repoflux import (
     APP_NAME,
+    BANNER_EDITION,
     DEVELOPER,
-    EDITION,
     GITHUB_PROFILE,
     INSTAGRAM_URL,
     SUPPORT_URL,
@@ -38,14 +38,13 @@ def render_plain_banner(version: str | None = None) -> str:
             ASCII_LOGO,
             "",
             "================================================",
-            APP_NAME,
-            f"Version {ver}",
-            EDITION,
+            f"{APP_NAME} v{ver}",
+            BANNER_EDITION,
             "",
             TAGLINE,
             "================================================",
             "",
-            f"Developer: {DEVELOPER}",
+            f"Developed by {DEVELOPER}",
             "",
             "GitHub:",
             GITHUB_PROFILE,
@@ -96,16 +95,15 @@ def print_banner(
     active_console.print(
         Text("================================================", style="bold cyan")
     )
-    active_console.print(Text(APP_NAME, style="bold white"))
-    active_console.print(Text(f"Version {ver}", style="bold green"))
-    active_console.print(Text(EDITION, style="cyan"))
+    active_console.print(Text(f"{APP_NAME} v{ver}", style="bold white"))
+    active_console.print(Text(BANNER_EDITION, style="cyan"))
     active_console.print()
     active_console.print(Text(TAGLINE, style="bold magenta"))
     active_console.print(
         Text("================================================", style="bold cyan")
     )
     active_console.print()
-    active_console.print(Text(f"Developer: {DEVELOPER}", style="bold white"))
+    active_console.print(Text(f"Developed by {DEVELOPER}", style="bold white"))
     active_console.print()
     active_console.print(Text("GitHub:", style="bold cyan"))
     active_console.print(Text(GITHUB_PROFILE, style="white"))

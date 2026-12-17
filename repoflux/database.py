@@ -37,6 +37,31 @@ QUEUE_STATES = frozenset(
 )
 
 
+# Persistent multi-stage capture/packaging/delivery lifecycle states (v1.2.0).
+PIPELINE_STAGES = frozenset(
+    {
+        "discovered",
+        "awaiting_browser",
+        "page_loading",
+        "auto_scrolling",
+        "full_page_capture",
+        "vertical_screenshot_generation",
+        "screenshot_validation",
+        "folder_creation",
+        "zip_packaging",
+        "link_delivery_pending",
+        "link_delivered",
+        "archive_delivery_pending",
+        "archive_delivered",
+        "preview_delivery_pending",
+        "fully_delivered",
+        "retry_scheduled",
+        "delivery_uncertain",
+        "failed",
+    }
+)
+
+
 class DatabaseError(RuntimeError):
     """Raised on persistent storage errors."""
 
@@ -2186,3 +2211,791 @@ class Database:
         with self.transaction() as conn:
             cur = conn.execute("DELETE FROM rejected_repositories WHERE rejected_at < ?", (cutoff,))
             return int(cur.rowcount)
+
+    # ------------------------------------------------------------------
+    # v1.2.0 — FluxCapture V3, FluxPack & Multi-Stage Delivery helpers
+    # ------------------------------------------------------------------
+
+    def set_pipeline_stage(
+        self,
+        github_id: int,
+        stage: str,
+        *,
+        error: str | None = None,
+        capture_mode: str | None = None,
+        folder_path: str | None = None,
+        full_screenshot_path: str | None = None,
+        screenshot_path: str | None = None,
+        package_path: str | None = None,
+        screenshot_count: int | None = None,
+        link_message_id: int | None = None,
+        archive_message_id: int | None = None,
+    ) -> None:
+        """Update the v1.2.0 pipeline stage and optional artifact paths for a repository."""
+        if stage not in PIPELINE_STAGES:
+            raise DatabaseError(f"Unsupported pipeline stage: {stage!r}")
+        now = utc_now_iso()
+        fields: list[str] = ["pipeline_stage = ?"]
+        params: list[Any] = [stage]
+        if error is not None:
+            fields.append("last_error = ?")
+            params.append(error[:1000])
+        elif stage == "fully_delivered":
+            fields.append("last_error = NULL")
+        if capture_mode is not None:
+            fields.append("capture_mode = ?")
+            params.append(capture_mode)
+        if folder_path is not None:
+            fields.append("folder_path = ?")
+            params.append(folder_path)
+        if full_screenshot_path is not None:
+            fields.append("full_screenshot_path = ?")
+            params.append(full_screenshot_path)
+        if screenshot_path is not None:
+            fields.append("screenshot_path = ?")
+            params.append(screenshot_path)
+        if package_path is not None:
+            fields.append("package_path = ?")
+            params.append(package_path)
+        if screenshot_count is not None:
+            fields.append("screenshot_count = ?")
+            params.append(int(screenshot_count))
+        if link_message_id is not None:
+            fields.append("link_message_id = ?")
+            params.append(int(link_message_id))
+        if archive_message_id is not None:
+            fields.append("archive_message_id = ?")
+            params.append(int(archive_message_id))
+        params.append(int(github_id))
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE repositories SET {', '.join(fields)} WHERE github_id = ?",  # noqa: S608  # nosec B608
+                tuple(params),
+            )
+            if stage in {"fully_delivered", "delivery_uncertain", "failed", "retry_scheduled"}:
+                q_state = "delivered" if stage == "fully_delivered" else stage
+                conn.execute(
+                    "UPDATE delivery_queue SET state = ?, updated_at = ? WHERE github_id = ?",
+                    (q_state, now, int(github_id)),
+                )
+
+    def create_capture_job(
+        self,
+        *,
+        github_id: int,
+        full_name: str,
+        url: str,
+        capture_mode: str,
+        theme: str = "dark",
+        viewport_width: int = 1080,
+        viewport_height: int = 1920,
+        folder_path: str | None = None,
+    ) -> int:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO capture_jobs (
+                    github_id, full_name, url, capture_mode, theme, status, stage,
+                    viewport_width, viewport_height, folder_path, started_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'in_progress', 'awaiting_browser', ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(github_id),
+                    full_name,
+                    url,
+                    capture_mode,
+                    theme,
+                    int(viewport_width),
+                    int(viewport_height),
+                    folder_path,
+                    now,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def update_capture_job(
+        self,
+        job_id: int,
+        *,
+        status: str | None = None,
+        stage: str | None = None,
+        page_height: int | None = None,
+        expected_screenshots: int | None = None,
+        captured_screenshots: int | None = None,
+        full_page_path: str | None = None,
+        full_page_available: bool | None = None,
+        incomplete: bool | None = None,
+        incomplete_reason: str | None = None,
+        folder_path: str | None = None,
+        content_fingerprint: str | None = None,
+        attempts: int | None = None,
+        last_error: str | None = None,
+        finished: bool = False,
+    ) -> None:
+        now = utc_now_iso()
+        fields = ["updated_at = ?"]
+        params: list[Any] = [now]
+        mapping: list[tuple[str, Any]] = [
+            ("status", status),
+            ("stage", stage),
+            ("page_height", int(page_height) if page_height is not None else None),
+            (
+                "expected_screenshots",
+                int(expected_screenshots) if expected_screenshots is not None else None,
+            ),
+            (
+                "captured_screenshots",
+                int(captured_screenshots) if captured_screenshots is not None else None,
+            ),
+            ("full_page_path", full_page_path),
+            (
+                "full_page_available",
+                (1 if full_page_available else 0) if full_page_available is not None else None,
+            ),
+            ("incomplete", (1 if incomplete else 0) if incomplete is not None else None),
+            ("incomplete_reason", incomplete_reason),
+            ("folder_path", folder_path),
+            ("content_fingerprint", content_fingerprint),
+            ("attempts", int(attempts) if attempts is not None else None),
+            ("last_error", last_error[:1000] if last_error is not None else None),
+        ]
+        for col, val in mapping:
+            if val is not None:
+                fields.append(f"{col} = ?")
+                params.append(val)
+        if finished:
+            fields.append("finished_at = ?")
+            params.append(now)
+        params.append(int(job_id))
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE capture_jobs SET {', '.join(fields)} WHERE id = ?",  # noqa: S608  # nosec B608
+                tuple(params),
+            )
+
+    def get_capture_job(self, job_id: int) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute("SELECT * FROM capture_jobs WHERE id = ?", (int(job_id),)).fetchone()
+            return dict(row) if row is not None else None
+
+    def get_latest_capture_job(self, github_id: int) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_jobs WHERE github_id = ? ORDER BY id DESC LIMIT 1",
+                (int(github_id),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_capture_jobs(
+        self, *, status: str | None = None, github_id: int | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if github_id is not None:
+            clauses.append("github_id = ?")
+            params.append(int(github_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        with self.readonly() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM capture_jobs {where} ORDER BY id DESC LIMIT ?",  # noqa: S608  # nosec B608
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_capture_page(
+        self,
+        *,
+        job_id: int,
+        github_id: int,
+        page_kind: str,
+        url: str,
+        final_url: str | None = None,
+        http_status: int | None = None,
+        page_height: int = 0,
+        width: int = 0,
+        full_page_path: str | None = None,
+        full_page_available: bool = False,
+        segment_count: int = 0,
+        status: str = "captured",
+        incomplete: bool = False,
+        error: str | None = None,
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO capture_pages (
+                    job_id, github_id, page_kind, url, final_url, http_status,
+                    page_height, width, full_page_path, full_page_available,
+                    segment_count, status, incomplete, error, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(job_id),
+                    int(github_id),
+                    page_kind,
+                    url,
+                    final_url,
+                    http_status,
+                    int(page_height),
+                    int(width),
+                    full_page_path,
+                    1 if full_page_available else 0,
+                    int(segment_count),
+                    status,
+                    1 if incomplete else 0,
+                    error,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def record_screenshot_segment(
+        self,
+        *,
+        job_id: int,
+        github_id: int,
+        sequence_num: int,
+        file_path: str,
+        width: int,
+        height: int,
+        size_bytes: int = 0,
+        y_offset: int = 0,
+        overlap_px: int = 0,
+        sha256: str | None = None,
+        dhash: str | None = None,
+        page_id: int | None = None,
+        page_kind: str = "landing",
+        segment_kind: str = "slice",
+        status: str = "captured",
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO screenshot_segments (
+                    job_id, page_id, github_id, page_kind, segment_kind, sequence_num,
+                    file_path, width, height, size_bytes, y_offset, overlap_px,
+                    sha256, dhash, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(job_id),
+                    page_id,
+                    int(github_id),
+                    page_kind,
+                    segment_kind,
+                    int(sequence_num),
+                    file_path,
+                    int(width),
+                    int(height),
+                    int(size_bytes),
+                    int(y_offset),
+                    int(overlap_px),
+                    sha256,
+                    dhash,
+                    status,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_screenshot_segments(
+        self,
+        *,
+        job_id: int | None = None,
+        github_id: int | None = None,
+        segment_kind: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if job_id is not None:
+            clauses.append("job_id = ?")
+            params.append(int(job_id))
+        if github_id is not None:
+            clauses.append("github_id = ?")
+            params.append(int(github_id))
+        if segment_kind:
+            clauses.append("segment_kind = ?")
+            params.append(segment_kind)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        with self.readonly() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM screenshot_segments {where} ORDER BY job_id DESC, sequence_num ASC LIMIT ?",  # noqa: S608  # nosec B608
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_screenshot_validation(
+        self,
+        *,
+        github_id: int,
+        file_path: str,
+        valid: bool,
+        width: int = 0,
+        height: int = 0,
+        size_bytes: int = 0,
+        stddev: float = 0.0,
+        mean_luminance: float | None = None,
+        unique_colors: int = 0,
+        sha256: str | None = None,
+        dhash: str | None = None,
+        similarity_prev: float | None = None,
+        reason: str = "ok",
+        job_id: int | None = None,
+        segment_id: int | None = None,
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO screenshot_validation (
+                    job_id, github_id, segment_id, file_path, valid, width, height,
+                    size_bytes, stddev, mean_luminance, unique_colors, sha256, dhash,
+                    similarity_prev, reason, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    int(github_id),
+                    segment_id,
+                    file_path,
+                    1 if valid else 0,
+                    int(width),
+                    int(height),
+                    int(size_bytes),
+                    float(stddev),
+                    mean_luminance,
+                    int(unique_colors),
+                    sha256,
+                    dhash,
+                    similarity_prev,
+                    reason,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def upsert_capture_checkpoint(
+        self,
+        *,
+        github_id: int,
+        page_kind: str,
+        url: str,
+        content_fingerprint: str | None,
+        last_y_offset: int,
+        last_segment_num: int,
+        page_height: int,
+        viewport_width: int,
+        viewport_height: int,
+        theme: str,
+        capture_mode: str,
+        state: dict[str, Any] | None = None,
+        job_id: int | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO capture_checkpoints (
+                    github_id, job_id, page_kind, url, content_fingerprint,
+                    last_y_offset, last_segment_num, page_height, viewport_width,
+                    viewport_height, theme, capture_mode, state_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(github_id, page_kind) DO UPDATE SET
+                    job_id = excluded.job_id,
+                    url = excluded.url,
+                    content_fingerprint = excluded.content_fingerprint,
+                    last_y_offset = excluded.last_y_offset,
+                    last_segment_num = excluded.last_segment_num,
+                    page_height = excluded.page_height,
+                    viewport_width = excluded.viewport_width,
+                    viewport_height = excluded.viewport_height,
+                    theme = excluded.theme,
+                    capture_mode = excluded.capture_mode,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(github_id),
+                    job_id,
+                    page_kind,
+                    url,
+                    content_fingerprint,
+                    int(last_y_offset),
+                    int(last_segment_num),
+                    int(page_height),
+                    int(viewport_width),
+                    int(viewport_height),
+                    theme,
+                    capture_mode,
+                    json.dumps(state or {}, separators=(",", ":")),
+                    now,
+                ),
+            )
+
+    def get_capture_checkpoint(
+        self, github_id: int, page_kind: str = "landing"
+    ) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_checkpoints WHERE github_id = ? AND page_kind = ?",
+                (int(github_id), page_kind),
+            ).fetchone()
+            if row is None:
+                return None
+            out = dict(row)
+            try:
+                out["state"] = json.loads(out.get("state_json") or "{}")
+            except ValueError:
+                out["state"] = {}
+            return out
+
+    def delete_capture_checkpoint(self, github_id: int, page_kind: str | None = None) -> None:
+        with self.transaction() as conn:
+            if page_kind is None:
+                conn.execute(
+                    "DELETE FROM capture_checkpoints WHERE github_id = ?", (int(github_id),)
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM capture_checkpoints WHERE github_id = ? AND page_kind = ?",
+                    (int(github_id), page_kind),
+                )
+
+    def list_capture_checkpoints(self) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM capture_checkpoints ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_repository_package(
+        self,
+        *,
+        github_id: int,
+        full_name: str,
+        folder_path: str,
+        package_path: str,
+        total_size_bytes: int,
+        file_count: int,
+        part_count: int = 1,
+        sha256: str | None = None,
+        verified: bool = False,
+        status: str = "ready",
+        error: str | None = None,
+        job_id: int | None = None,
+        fmt: str = "zip",
+        parts: list[dict[str, Any]] | None = None,
+    ) -> int:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO repository_packages (
+                    github_id, job_id, full_name, folder_path, package_path, format,
+                    total_size_bytes, file_count, part_count, sha256, verified,
+                    status, error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(github_id),
+                    job_id,
+                    full_name,
+                    folder_path,
+                    package_path,
+                    fmt,
+                    int(total_size_bytes),
+                    int(file_count),
+                    int(part_count),
+                    sha256,
+                    1 if verified else 0,
+                    status,
+                    error,
+                    now,
+                    now,
+                ),
+            )
+            pkg_id = int(cur.lastrowid or 0)
+            for idx, part in enumerate(parts or [], start=1):
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO package_parts (
+                        package_id, github_id, part_number, total_parts, file_path,
+                        size_bytes, sha256, file_count, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pkg_id,
+                        int(github_id),
+                        int(part.get("part_number", idx)),
+                        int(part.get("total_parts", part_count)),
+                        str(part["file_path"]),
+                        int(part.get("size_bytes", 0)),
+                        part.get("sha256"),
+                        int(part.get("file_count", 0)),
+                        str(part.get("status", "ready")),
+                        now,
+                        now,
+                    ),
+                )
+            return pkg_id
+
+    def get_latest_package(self, github_id: int) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT * FROM repository_packages WHERE github_id = ? ORDER BY id DESC LIMIT 1",
+                (int(github_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            pkg = dict(row)
+            parts = conn.execute(
+                "SELECT * FROM package_parts WHERE package_id = ? ORDER BY part_number ASC",
+                (int(pkg["id"]),),
+            ).fetchall()
+            pkg["parts"] = [dict(p) for p in parts]
+            return pkg
+
+    def list_packages(
+        self, *, status: str | None = None, github_id: int | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if github_id is not None:
+            clauses.append("github_id = ?")
+            params.append(int(github_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        with self.readonly() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM repository_packages {where} ORDER BY id DESC LIMIT ?",  # noqa: S608  # nosec B608
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_package_part_status(
+        self,
+        package_id: int,
+        part_number: int,
+        *,
+        status: str,
+        telegram_message_id: int | None = None,
+        last_error: str | None = None,
+        increment_attempts: bool = False,
+    ) -> None:
+        now = utc_now_iso()
+        att_sql = "attempts = attempts + 1," if increment_attempts else ""
+        with self.transaction() as conn:
+            conn.execute(
+                f"""
+                UPDATE package_parts
+                SET status = ?,
+                    telegram_message_id = COALESCE(?, telegram_message_id),
+                    {att_sql}
+                    last_error = ?,
+                    updated_at = ?
+                WHERE package_id = ? AND part_number = ?
+                """,  # noqa: S608  # nosec B608
+                (status, telegram_message_id, last_error, now, int(package_id), int(part_number)),
+            )
+
+    def ensure_delivery_component(
+        self,
+        *,
+        github_id: int,
+        component_type: str,
+        component_key: str,
+        sequence_num: int,
+        file_path: str | None = None,
+        size_bytes: int = 0,
+        sha256: str | None = None,
+        job_id: int | None = None,
+        package_id: int | None = None,
+    ) -> int:
+        """Insert a delivery component if missing; never overwrite an already-delivered component."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO delivery_components (
+                    github_id, job_id, package_id, component_type, component_key,
+                    sequence_num, file_path, size_bytes, sha256, status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    int(github_id),
+                    job_id,
+                    package_id,
+                    component_type,
+                    component_key,
+                    int(sequence_num),
+                    file_path,
+                    int(size_bytes),
+                    sha256,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT id FROM delivery_components WHERE github_id = ? AND component_key = ?",
+                (int(github_id), component_key),
+            ).fetchone()
+            return int(row["id"]) if row is not None else 0
+
+    def list_delivery_components(self, github_id: int) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery_components WHERE github_id = ? ORDER BY sequence_num ASC, id ASC",
+                (int(github_id),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_delivery_component(
+        self,
+        component_id: int,
+        *,
+        status: str,
+        telegram_chat_id: str | None = None,
+        telegram_message_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        last_error: str | None = None,
+        increment_attempts: bool = False,
+        file_path: str | None = None,
+        sha256: str | None = None,
+        size_bytes: int | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        delivered_at = now if status == "delivered" else None
+        att_sql = "attempts = attempts + 1," if increment_attempts else ""
+        with self.transaction() as conn:
+            conn.execute(
+                f"""
+                UPDATE delivery_components
+                SET status = ?,
+                    telegram_chat_id = COALESCE(?, telegram_chat_id),
+                    telegram_message_id = COALESCE(?, telegram_message_id),
+                    reply_to_message_id = COALESCE(?, reply_to_message_id),
+                    file_path = COALESCE(?, file_path),
+                    sha256 = COALESCE(?, sha256),
+                    size_bytes = COALESCE(?, size_bytes),
+                    {att_sql}
+                    last_error = ?,
+                    delivered_at = COALESCE(delivered_at, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """,  # noqa: S608  # nosec B608
+                (
+                    status,
+                    telegram_chat_id,
+                    telegram_message_id,
+                    reply_to_message_id,
+                    file_path,
+                    sha256,
+                    size_bytes,
+                    last_error,
+                    delivered_at,
+                    now,
+                    int(component_id),
+                ),
+            )
+
+    def reset_delivery_components_for_resend(self, github_id: int) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM delivery_components WHERE github_id = ?", (int(github_id),)
+            )
+            return int(cur.rowcount)
+
+    def record_upload_history(
+        self,
+        *,
+        github_id: int,
+        component_type: str,
+        outcome: str,
+        component_id: int | None = None,
+        component_key: str | None = None,
+        file_path: str | None = None,
+        size_bytes: int = 0,
+        telegram_chat_id: str | None = None,
+        telegram_message_id: int | None = None,
+        http_status: int | None = None,
+        error: str | None = None,
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO upload_history (
+                    github_id, component_id, component_type, component_key, file_path,
+                    size_bytes, telegram_chat_id, telegram_message_id, outcome,
+                    http_status, error, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(github_id),
+                    component_id,
+                    component_type,
+                    component_key,
+                    file_path,
+                    int(size_bytes),
+                    telegram_chat_id,
+                    telegram_message_id,
+                    outcome,
+                    http_status,
+                    error,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_capture_and_package_stats(self) -> dict[str, Any]:
+        """Return aggregate v1.2.0 capture, package, and component-delivery counters."""
+        with self.readonly() as conn:
+
+            def _cnt(sql: str, params: tuple[Any, ...] = ()) -> int:
+                row = conn.execute(sql, params).fetchone()
+                return int(row[0]) if row and row[0] is not None else 0
+
+            return {
+                "jobs_total": _cnt("SELECT COUNT(*) FROM capture_jobs"),
+                "jobs_completed": _cnt(
+                    "SELECT COUNT(*) FROM capture_jobs WHERE status = 'completed'"
+                ),
+                "jobs_incomplete": _cnt(
+                    "SELECT COUNT(*) FROM capture_jobs WHERE status = 'incomplete' OR incomplete = 1"
+                ),
+                "jobs_failed": _cnt("SELECT COUNT(*) FROM capture_jobs WHERE status = 'failed'"),
+                "jobs_in_progress": _cnt(
+                    "SELECT COUNT(*) FROM capture_jobs WHERE status = 'in_progress'"
+                ),
+                "segments_total": _cnt(
+                    "SELECT COUNT(*) FROM screenshot_segments WHERE segment_kind = 'slice'"
+                ),
+                "checkpoints_active": _cnt("SELECT COUNT(*) FROM capture_checkpoints"),
+                "packages_total": _cnt("SELECT COUNT(*) FROM repository_packages"),
+                "packages_verified": _cnt(
+                    "SELECT COUNT(*) FROM repository_packages WHERE verified = 1"
+                ),
+                "packages_bytes": _cnt(
+                    "SELECT COALESCE(SUM(total_size_bytes), 0) FROM repository_packages"
+                ),
+                "components_pending": _cnt(
+                    "SELECT COUNT(*) FROM delivery_components WHERE status IN ('pending', 'failed')"
+                ),
+                "components_delivered": _cnt(
+                    "SELECT COUNT(*) FROM delivery_components WHERE status = 'delivered'"
+                ),
+                "components_uncertain": _cnt(
+                    "SELECT COUNT(*) FROM delivery_components WHERE status = 'uncertain'"
+                ),
+                "uploads_bytes_delivered": _cnt(
+                    "SELECT COALESCE(SUM(size_bytes), 0) FROM upload_history WHERE outcome = 'delivered'"
+                ),
+            }

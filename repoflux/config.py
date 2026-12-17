@@ -26,7 +26,7 @@ from repoflux.security import (
 )
 from repoflux.utils import deep_merge, is_valid_timezone
 
-CURRENT_CONFIG_VERSION = 2
+CURRENT_CONFIG_VERSION = 3
 
 SCHEDULER_MODE_INTERVALS: dict[str, int] = {
     "eco": 43200,
@@ -39,6 +39,9 @@ VALID_DISCOVERY_WINDOWS = frozenset({"6h", "12h", "24h", "48h", "7d", "30d"})
 VALID_SCREENSHOT_PRESETS = frozenset(
     {"default", "dark", "light", "repository-header", "readme-focused"}
 )
+VALID_CAPTURE_MODES = frozenset({"full", "vertical", "combined", "readme", "extended"})
+VALID_DELIVERY_MODES = frozenset({"folder", "screenshots", "full", "complete", "preview"})
+VALID_EXTRA_PAGES = frozenset({"releases", "contributors", "license", "wiki", "docs"})
 
 VALID_DISCOVERY_MODES = frozenset(
     {
@@ -206,6 +209,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "screenshot": {
         "enabled": True,
+        "capture_mode": "combined",
         "width": 1080,
         "height": 1920,
         "device_scale_factor": 2,
@@ -213,6 +217,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "theme": "dark",
         "preset": "default",
         "page_zoom": 1.0,
+        "full_page": True,
+        "auto_scroll": True,
+        "scroll_step_pixels": 0,
+        "scroll_delay_ms": 500,
+        "wait_for_images": True,
+        "image_wait_timeout_ms": 5000,
+        "stabilize_wait_ms": 400,
+        "overlap_pixels": 120,
+        "smart_boundary_adjustment": True,
+        "hide_sticky_elements": True,
+        "max_page_height": 60000,
+        "max_single_png_height": 16000,
+        "max_stitch_pixels": 65_000_000,
+        "max_capture_duration_seconds": 180,
+        "max_screenshots": 80,
+        "validate_images": True,
+        "lossless_optimization": True,
+        "duplicate_similarity_threshold": 0.995,
+        "allow_incomplete_capture": False,
+        "extra_pages": [],
+        "extra_doc_paths": [],
         "dismiss_cookie_banner": True,
         "reuse_browser": True,
         "max_captures_per_browser": 15,
@@ -226,14 +251,37 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_retries": 2,
         "min_file_bytes": 5000,
     },
+    "packaging": {
+        "enabled": True,
+        "format": "zip",
+        "separate_repository_folders": True,
+        "preserve_folder_structure": True,
+        "verify_archive": True,
+        "split_large_packages": True,
+        "compression_level": 6,
+        "store_png_uncompressed": True,
+        "max_archive_mb": 48,
+        "max_single_file_mb": 48,
+        "optimize_oversized_png": True,
+        "cleanup_temp_after_pack": True,
+    },
     "telegram": {
         "enabled": True,
+        "delivery_mode": "folder",
+        "send_link_separately": True,
+        "send_zip_archive": True,
+        "send_individual_screenshots": False,
+        "send_full_page_separately": False,
+        "send_as_document": True,
+        "resume_failed_uploads": True,
+        "reply_to_link": True,
+        "max_upload_mb": 48,
+        "media_group_size": 10,
         "inline_buttons": False,
         "remote_commands": False,
         "health_alerts": False,
         "daily_reports": False,
         "daily_report_hour": 21,
-        "send_as_document": True,
         "bot_username": DEFAULT_BOT_USERNAME,
         "authorized_chat_ids": [],
         "authorized_user_ids": [],
@@ -242,11 +290,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout_seconds": 45,
     },
     "performance": {
+        "browser_concurrency": 1,
         "battery_aware": True,
         "low_battery_percent": 25,
         "critical_battery_percent": 15,
         "wifi_only": False,
+        "wifi_only_upload": False,
         "charging_only": False,
+        "charging_only_capture": False,
         "max_memory_mb": 0,
         "max_concurrent_requests": 2,
     },
@@ -268,6 +319,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "storage": {
         "repositories_dir": None,
+        "packages_dir": None,
+        "date_wise_folders": True,
         "retention_days": 30,
         "automatic_cleanup": False,
         "max_screenshot_mb": 0,
@@ -342,6 +395,7 @@ class RuntimePaths:
     data_dir: Path
     db_file: Path
     repositories_dir: Path
+    packages_dir: Path
     logs_dir: Path
     backups_dir: Path
     tmp_dir: Path
@@ -353,7 +407,12 @@ class RuntimePaths:
     update_lock_file: Path
 
     @classmethod
-    def from_home(cls, home: Path, custom_repositories_dir: str | None = None) -> RuntimePaths:
+    def from_home(
+        cls,
+        home: Path,
+        custom_repositories_dir: str | None = None,
+        custom_packages_dir: str | None = None,
+    ) -> RuntimePaths:
         root = Path(home).expanduser().resolve()
         config_dir = root / "config"
         data_dir = root / "data"
@@ -367,6 +426,11 @@ class RuntimePaths:
             if custom_repositories_dir
             else root / "repositories"
         )
+        pkg_dir = (
+            Path(custom_packages_dir).expanduser().resolve()
+            if custom_packages_dir
+            else root / "packages"
+        )
         return cls(
             home=root,
             config_dir=config_dir,
@@ -377,6 +441,7 @@ class RuntimePaths:
             data_dir=data_dir,
             db_file=data_dir / "repoflux.db",
             repositories_dir=repo_dir,
+            packages_dir=pkg_dir,
             logs_dir=logs_dir,
             backups_dir=backups_dir,
             tmp_dir=tmp_dir,
@@ -395,6 +460,7 @@ class RuntimePaths:
             self.trusted_keys_dir,
             self.data_dir,
             self.repositories_dir,
+            self.packages_dir,
             self.logs_dir,
             self.backups_dir,
             self.tmp_dir,
@@ -504,6 +570,10 @@ class RepoFluxConfig:
         return self.data["screenshot"]
 
     @property
+    def packaging(self) -> dict[str, Any]:
+        return self.data["packaging"]
+
+    @property
     def telegram(self) -> dict[str, Any]:
         return self.data["telegram"]
 
@@ -556,6 +626,7 @@ class RepoFluxConfig:
         safe["_runtime"] = {
             "home": str(self.paths.home),
             "repositories_dir": str(self.paths.repositories_dir),
+            "packages_dir": str(self.paths.packages_dir),
             "config_file": str(self.paths.config_file),
             "env_file_present": self.paths.env_file.is_file(),
             "github_token_configured": bool(self.active_github_token()),
@@ -584,6 +655,13 @@ def migrate_config_dict(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         user_interval = (raw.get("discovery") or {}).get("scan_interval_seconds")
         if user_interval is not None and int(user_interval) != SCHEDULER_MODE_INTERVALS["balanced"]:
             merged["discovery"]["mode"] = "custom"
+    # Carry forward v1.1.0 wifi_only / charging_only into v1.2.0 upload/capture keys when unset.
+    raw_perf = raw.get("performance") or {}
+    if version < 3:
+        if "wifi_only" in raw_perf and "wifi_only_upload" not in raw_perf:
+            merged["performance"]["wifi_only_upload"] = bool(raw_perf["wifi_only"])
+        if "charging_only" in raw_perf and "charging_only_capture" not in raw_perf:
+            merged["performance"]["charging_only_capture"] = bool(raw_perf["charging_only"])
     if merged != data:
         changed = True
     merged["config_version"] = CURRENT_CONFIG_VERSION
@@ -632,6 +710,7 @@ def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str,
         "REPOFLUX_DISCOVERY_ENABLED": ("discovery", "enabled"),
         "REPOFLUX_EXCLUDE_FORKS": ("discovery", "exclude_forks"),
         "REPOFLUX_SCREENSHOT_ENABLED": ("screenshot", "enabled"),
+        "REPOFLUX_PACKAGING_ENABLED": ("packaging", "enabled"),
         "REPOFLUX_TELEGRAM_ENABLED": ("telegram", "enabled"),
         "REPOFLUX_TELEGRAM_INLINE_BUTTONS": ("telegram", "inline_buttons"),
         "REPOFLUX_TELEGRAM_REMOTE_COMMANDS": ("telegram", "remote_commands"),
@@ -640,13 +719,18 @@ def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str,
         "REPOFLUX_TELEGRAM_SEND_AS_DOCUMENT": ("telegram", "send_as_document"),
         "REPOFLUX_BATTERY_AWARE": ("performance", "battery_aware"),
         "REPOFLUX_WIFI_ONLY": ("performance", "wifi_only"),
+        "REPOFLUX_WIFI_ONLY_UPLOAD": ("performance", "wifi_only_upload"),
         "REPOFLUX_CHARGING_ONLY": ("performance", "charging_only"),
+        "REPOFLUX_CHARGING_ONLY_CAPTURE": ("performance", "charging_only_capture"),
+        "REPOFLUX_DATE_WISE_FOLDERS": ("storage", "date_wise_folders"),
         "REPOFLUX_AUTOMATIC_CLEANUP": ("storage", "automatic_cleanup"),
         "REPOFLUX_WAKE_LOCK": ("service", "wake_lock"),
         "REPOFLUX_AUTO_UPDATE_CHECK": ("updates", "automatic_check"),
         "REPOFLUX_AUTO_UPDATE_INSTALL": ("updates", "automatic_install"),
         "REPOFLUX_LOG_JSON": ("logging", "json_format"),
     }
+    str_map["REPOFLUX_CAPTURE_MODE"] = ("screenshot", "capture_mode")
+    str_map["REPOFLUX_DELIVERY_MODE"] = ("telegram", "delivery_mode")
 
     for env_key, (section, field_name) in str_map.items():
         val = env.get(env_key)
@@ -729,6 +813,36 @@ def validate_config(data: dict[str, Any]) -> None:
         errors.append(f"screenshot.theme must be one of {sorted(VALID_THEMES)}.")
     if str(shot.get("preset", "default")).lower() not in VALID_SCREENSHOT_PRESETS:
         errors.append(f"screenshot.preset must be one of {sorted(VALID_SCREENSHOT_PRESETS)}.")
+    if str(shot.get("capture_mode", "combined")).lower() not in VALID_CAPTURE_MODES:
+        errors.append(f"screenshot.capture_mode must be one of {sorted(VALID_CAPTURE_MODES)}.")
+    _check_int_range(shot, "scroll_delay_ms", 0, 10_000, "screenshot", errors)
+    _check_int_range(shot, "scroll_step_pixels", 0, 10_000, "screenshot", errors)
+    _check_int_range(shot, "image_wait_timeout_ms", 0, 60_000, "screenshot", errors)
+    _check_int_range(shot, "stabilize_wait_ms", 0, 15_000, "screenshot", errors)
+    _check_int_range(shot, "overlap_pixels", 0, 2000, "screenshot", errors)
+    _check_int_range(shot, "max_page_height", 640, 250_000, "screenshot", errors)
+    _check_int_range(shot, "max_single_png_height", 640, 100_000, "screenshot", errors)
+    _check_int_range(shot, "max_capture_duration_seconds", 10, 1800, "screenshot", errors)
+    _check_int_range(shot, "max_screenshots", 1, 500, "screenshot", errors)
+    if (
+        isinstance(shot.get("overlap_pixels"), int)
+        and isinstance(shot.get("height"), int)
+        and shot["overlap_pixels"] >= shot["height"]
+    ):
+        errors.append("screenshot.overlap_pixels must be smaller than screenshot.height.")
+    extra_pages = shot.get("extra_pages", [])
+    if not isinstance(extra_pages, list) or any(
+        str(p).lower() not in VALID_EXTRA_PAGES for p in extra_pages
+    ):
+        errors.append(f"screenshot.extra_pages entries must be in {sorted(VALID_EXTRA_PAGES)}.")
+    dup_sim = shot.get("duplicate_similarity_threshold", 0.995)
+    if (
+        not isinstance(dup_sim, (int, float))
+        or isinstance(dup_sim, bool)
+        or dup_sim < 0.5
+        or dup_sim > 1.0
+    ):
+        errors.append("screenshot.duplicate_similarity_threshold must be between 0.5 and 1.0.")
     zoom = shot.get("page_zoom", 1.0)
     if not isinstance(zoom, (int, float)) or isinstance(zoom, bool) or zoom < 0.5 or zoom > 2.0:
         errors.append("screenshot.page_zoom must be between 0.5 and 2.0.")
@@ -745,7 +859,18 @@ def validate_config(data: dict[str, Any]) -> None:
     if str(shot.get("backend", "")).lower() == "remote" and not shot.get("remote_url"):
         errors.append("screenshot.remote_url is required when screenshot.backend is 'remote'.")
 
+    pkg = data.get("packaging", {})
+    if str(pkg.get("format", "zip")).lower() != "zip":
+        errors.append("packaging.format must be 'zip'.")
+    _check_int_range(pkg, "compression_level", 0, 9, "packaging", errors)
+    _check_int_range(pkg, "max_archive_mb", 1, 2000, "packaging", errors)
+    _check_int_range(pkg, "max_single_file_mb", 1, 2000, "packaging", errors)
+
     tg = data.get("telegram", {})
+    if str(tg.get("delivery_mode", "folder")).lower() not in VALID_DELIVERY_MODES:
+        errors.append(f"telegram.delivery_mode must be one of {sorted(VALID_DELIVERY_MODES)}.")
+    _check_int_range(tg, "max_upload_mb", 1, 2000, "telegram", errors)
+    _check_int_range(tg, "media_group_size", 1, 10, "telegram", errors)
     _check_int_range(tg, "polling_interval_seconds", 1, 300, "telegram", errors)
     _check_int_range(tg, "timeout_seconds", 5, 180, "telegram", errors)
     delay = tg.get("delivery_delay_seconds", 1.5)
@@ -868,9 +993,16 @@ class ConfigManager:
         merged["discovery"]["mode"] = str(merged["discovery"].get("mode", "balanced")).lower()
         merged["screenshot"]["theme"] = str(merged["screenshot"]["theme"]).lower()
         merged["screenshot"]["preset"] = str(merged["screenshot"].get("preset", "default")).lower()
+        merged["screenshot"]["capture_mode"] = str(
+            merged["screenshot"].get("capture_mode", "combined")
+        ).lower()
         merged["screenshot"]["format"] = str(merged["screenshot"]["format"]).lower()
         merged["screenshot"]["backend"] = str(merged["screenshot"]["backend"]).lower()
         merged["screenshot"]["no_sandbox"] = str(merged["screenshot"]["no_sandbox"]).lower()
+        merged["packaging"]["format"] = str(merged["packaging"].get("format", "zip")).lower()
+        merged["telegram"]["delivery_mode"] = str(
+            merged["telegram"].get("delivery_mode", "folder")
+        ).lower()
         merged["updates"]["channel"] = str(merged["updates"]["channel"]).lower()
         merged["updates"]["signature_backend"] = str(merged["updates"]["signature_backend"]).lower()
         merged["logging"]["level"] = str(merged["logging"]["level"]).upper()
@@ -903,6 +1035,7 @@ class ConfigManager:
         paths = RuntimePaths.from_home(
             self.home,
             custom_repositories_dir=merged["storage"].get("repositories_dir"),
+            custom_packages_dir=merged["storage"].get("packages_dir"),
         )
         if ensure_dirs:
             paths.ensure_dirs()
@@ -946,6 +1079,34 @@ class ConfigManager:
                 pass
             self.save_config_dict(migrated, paths.config_file)
         return changed
+
+    def set_capture_mode(self, mode: str) -> RepoFluxConfig:
+        """Persist a FluxCapture V3 capture mode (full, vertical, combined, readme, extended)."""
+        norm = str(mode or "").strip().lower()
+        if norm not in VALID_CAPTURE_MODES:
+            raise ConfigError(
+                f"Unsupported capture mode {mode!r}. Choose from: {', '.join(sorted(VALID_CAPTURE_MODES))}."
+            )
+        cfg = self.load(apply_env=False)
+        data = deepcopy(cfg.data)
+        data["screenshot"]["capture_mode"] = norm
+        validate_config(data)
+        self.save_config_dict(data)
+        return self.load()
+
+    def set_delivery_mode(self, mode: str) -> RepoFluxConfig:
+        """Persist a Telegram V3 delivery mode (folder, screenshots, full, complete, preview)."""
+        norm = str(mode or "").strip().lower()
+        if norm not in VALID_DELIVERY_MODES:
+            raise ConfigError(
+                f"Unsupported delivery mode {mode!r}. Choose from: {', '.join(sorted(VALID_DELIVERY_MODES))}."
+            )
+        cfg = self.load(apply_env=False)
+        data = deepcopy(cfg.data)
+        data["telegram"]["delivery_mode"] = norm
+        validate_config(data)
+        self.save_config_dict(data)
+        return self.load()
 
     def set_mode(self, mode: str) -> RepoFluxConfig:
         """Apply a named adaptive scheduler mode (``eco``, ``balanced``, ``active``, ``turbo``, ``custom``)."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 import shutil
 import time
 import zipfile
@@ -112,32 +113,55 @@ class StorageManager:
 
     def get_usage(self) -> dict[str, Any]:
         """Collect storage metrics across all RepoFlux runtime directories."""
+        from repoflux.packaging.folder_manager import FolderManager
+
         paths = self.config.paths
         repo_bytes, repo_files = directory_size(paths.repositories_dir)
+        pkg_dir = getattr(paths, "packages_dir", paths.home / "packages")
+        pkg_bytes, pkg_files = directory_size(pkg_dir)
+        pkg_zips = (
+            sum(1 for p in pkg_dir.iterdir() if p.is_file() and p.suffix.lower() == ".zip")
+            if pkg_dir.is_dir()
+            else 0
+        )
         data_bytes, _ = directory_size(paths.data_dir)
         log_bytes, _ = directory_size(paths.logs_dir)
         backup_bytes, backup_files = directory_size(paths.backups_dir)
         tmp_bytes, tmp_files = directory_size(paths.tmp_dir)
-        folder_count = (
-            sum(1 for p in paths.repositories_dir.iterdir() if p.is_dir())
-            if paths.repositories_dir.is_dir()
-            else 0
+        fm = FolderManager(
+            paths.repositories_dir,
+            date_wise=bool(self.config.storage.get("date_wise_folders", True)),
         )
-        screenshot_count = (
-            sum(1 for p in paths.repositories_dir.glob("*/screenshot.png") if p.is_file())
-            if paths.repositories_dir.is_dir()
-            else 0
-        )
+        folders = fm.list_folders()
+        folder_count = len(folders)
+        screenshot_count = 0
+        full_screenshot_count = 0
+        vertical_screenshot_count = 0
+        for rf in folders:
+            if (rf.root / "screenshot.png").is_file():
+                screenshot_count += 1
+            if rf.full_screenshot_file.is_file():
+                full_screenshot_count += 1
+                screenshot_count += 1
+            v_cnt = len(rf.list_vertical_screenshots())
+            vertical_screenshot_count += v_cnt
+            screenshot_count += v_cnt
         _, free_bytes = self.has_sufficient_disk_space(min_free_mb=0)
         probe = paths.home if paths.home.exists() else Path.home()
         disk = shutil.disk_usage(probe)
-        total_bytes = repo_bytes + data_bytes + log_bytes + backup_bytes + tmp_bytes
+        total_bytes = repo_bytes + pkg_bytes + data_bytes + log_bytes + backup_bytes + tmp_bytes
         return {
             "repositories_dir": str(paths.repositories_dir),
+            "packages_dir": str(pkg_dir),
             "repository_folders": folder_count,
             "screenshots_on_disk": screenshot_count,
+            "full_screenshots_on_disk": full_screenshot_count,
+            "vertical_screenshots_on_disk": vertical_screenshot_count,
             "repositories_bytes": repo_bytes,
             "repositories_files": repo_files,
+            "packages_bytes": pkg_bytes,
+            "packages_files": pkg_files,
+            "packages_zip_count": pkg_zips,
             "database_bytes": data_bytes,
             "logs_bytes": log_bytes,
             "backups_bytes": backup_bytes,
@@ -358,19 +382,38 @@ class StorageManager:
                 delivered_folders = {str(Path(r["folder_path"]).resolve()) for r in rows}
 
         files_added = 0
+        allowed_suffixes = {".png", ".txt"}
         with zipfile.ZipFile(dest, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             if self.repositories_dir.is_dir():
-                for folder in sorted(self.repositories_dir.iterdir()):
-                    if not folder.is_dir() or folder.is_symlink():
+                base = self.repositories_dir.resolve()
+                for root_str, dirs, files in os.walk(self.repositories_dir, followlinks=False):
+                    dirs.sort()
+                    root = Path(root_str)
+                    if root.is_symlink() or root.name.startswith("."):
+                        dirs.clear()
                         continue
-                    if (
-                        delivered_folders is not None
-                        and str(folder.resolve()) not in delivered_folders
-                    ):
-                        continue
-                    for file_name in ("screenshot.png", "github_link.txt"):
-                        fp = folder / file_name
-                        if fp.is_file() and not fp.is_symlink():
-                            zf.write(fp, arcname=f"repositories/{folder.name}/{file_name}")
-                            files_added += 1
+                    for fname in sorted(files):
+                        if fname.startswith("."):
+                            continue
+                        fp = root / fname
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        if fp.suffix.lower() not in allowed_suffixes:
+                            continue
+                        resolved = fp.resolve()
+                        try:
+                            rel = resolved.relative_to(base)
+                        except ValueError:
+                            continue
+                        if delivered_folders is not None:
+                            parent_strs = {str(p) for p in resolved.parents}
+                            if not (parent_strs & delivered_folders):
+                                continue
+                        comp = (
+                            zipfile.ZIP_STORED
+                            if fp.suffix.lower() == ".png"
+                            else zipfile.ZIP_DEFLATED
+                        )
+                        zf.write(fp, arcname=f"repositories/{rel.as_posix()}", compress_type=comp)
+                        files_added += 1
         return dest, files_added

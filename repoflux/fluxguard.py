@@ -170,8 +170,24 @@ class FluxGuard:
                 incidents += 1
 
         if attempt_recovery and self._can_recover():
+            from repoflux.capture.capture_resume import recover_interrupted_captures
+            from repoflux.packaging.zip_builder import ZipBuilder
+
             stale_sec = int(self.config.database.get("stale_task_seconds", 600))
             rec = self.db.recover_stale_tasks(stale_sec)
+            cap_rec = recover_interrupted_captures(self.db, stale_seconds=max(stale_sec, 600))
+            if cap_rec.get("interrupted_jobs_recovered"):
+                rec["interrupted_captures"] = cap_rec["interrupted_jobs_recovered"]
+            orphan_zips = ZipBuilder(self.config, db=self.db).cleanup_incomplete_temp_archives()
+            if orphan_zips:
+                recoveries.append(
+                    {
+                        "component": "Packaging",
+                        "action": "cleanup_temp_archives",
+                        "removed": orphan_zips,
+                        "ok": True,
+                    }
+                )
             if any(rec.values()):
                 recoveries.append(
                     {

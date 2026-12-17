@@ -37,6 +37,12 @@ SUPPORTED_COMMANDS = (
     "/limit",
     "/health",
     "/storage",
+    "/capturemode",
+    "/deliverymode",
+    "/screenshots",
+    "/packages",
+    "/failed",
+    "/retry",
     "/version",
     "/checkupdate",
     "/report",
@@ -243,6 +249,12 @@ class TelegramCommandHandler:
             "/queue": self._cmd_queue,
             "/health": self._cmd_health,
             "/storage": self._cmd_storage,
+            "/capturemode": self._cmd_capturemode,
+            "/deliverymode": self._cmd_deliverymode,
+            "/screenshots": self._cmd_screenshots,
+            "/packages": self._cmd_packages,
+            "/failed": self._cmd_failed,
+            "/retry": self._cmd_retry,
             "/version": self._cmd_version,
             "/checkupdate": self._cmd_checkupdate,
             "/report": self._cmd_report,
@@ -285,6 +297,12 @@ class TelegramCommandHandler:
                 "/limit [1-50] - View or set max repositories per scan",
                 "/health - Service & FluxGuard health summary",
                 "/storage - Storage and disk usage",
+                "/capturemode [full|vertical|combined|readme|extended] - View/set capture mode",
+                "/deliverymode [folder|screenshots|full|complete|preview] - View/set delivery mode",
+                "/screenshots - Recent capture jobs & screenshot counts",
+                "/packages - Recent verified repository ZIP packages",
+                "/failed - List failed or uncertain capture/delivery items",
+                "/retry <github_id|all> - Requeue failed items for retry",
                 "/version - Installed version",
                 "/checkupdate - Check official GitHub Releases",
                 "/report - Generate a concise daily summary report",
@@ -525,6 +543,7 @@ class TelegramCommandHandler:
                 "Storage Usage:",
                 f"Total RepoFlux data: {format_bytes(usage['total_bytes'])}",
                 f"Repositories: {format_bytes(usage['repositories_bytes'])} ({usage['repository_folders']} folders, {usage['screenshots_on_disk']} screenshots)",
+                f"Packages: {format_bytes(usage.get('packages_bytes', 0))} ({usage.get('packages_zip_count', 0)} ZIPs)",
                 f"Database: {format_bytes(usage['database_bytes'])}",
                 f"Logs: {format_bytes(usage['logs_bytes'])}",
                 f"Backups: {format_bytes(usage['backups_bytes'])} ({usage['backups_count']} files)",
@@ -552,3 +571,104 @@ class TelegramCommandHandler:
                 "Run `repoflux update` locally to verify and install."
             )
         return f"{APP_NAME} v{info['current_version']} is up to date ({info['channel']} channel)."
+
+    def _cmd_capturemode(self, args: str) -> str:
+        from repoflux.config import VALID_CAPTURE_MODES
+
+        cur = str(self.config.screenshot.get("capture_mode", "combined"))
+        if not args:
+            return (
+                f"Current capture mode: {cur}\nAvailable: {', '.join(sorted(VALID_CAPTURE_MODES))}"
+            )
+        mode = args.strip().lower()
+        if mode not in VALID_CAPTURE_MODES:
+            return f"Invalid capture mode. Choose from: {', '.join(sorted(VALID_CAPTURE_MODES))}."
+        new_cfg = self.config_manager.set_capture_mode(mode)
+        self.config = new_cfg
+        if self._on_config_changed is not None:
+            self._on_config_changed(new_cfg)
+        return f"Capture mode updated to: {mode}"
+
+    def _cmd_deliverymode(self, args: str) -> str:
+        from repoflux.config import VALID_DELIVERY_MODES
+
+        cur = str(self.config.telegram.get("delivery_mode", "folder"))
+        if not args:
+            return (
+                f"Current delivery mode: {cur}\n"
+                f"Available: {', '.join(sorted(VALID_DELIVERY_MODES))}"
+            )
+        mode = args.strip().lower()
+        if mode not in VALID_DELIVERY_MODES:
+            return f"Invalid delivery mode. Choose from: {', '.join(sorted(VALID_DELIVERY_MODES))}."
+        new_cfg = self.config_manager.set_delivery_mode(mode)
+        self.config = new_cfg
+        if self._on_config_changed is not None:
+            self._on_config_changed(new_cfg)
+        return f"Delivery mode updated to: {mode}"
+
+    def _cmd_screenshots(self, _args: str) -> str:
+        jobs = self.db.list_capture_jobs(limit=8) if hasattr(self.db, "list_capture_jobs") else []
+        usage = self.storage.get_usage()
+        lines = [
+            f"Screenshots on disk: {usage['screenshots_on_disk']} "
+            f"(full: {usage.get('full_screenshots_on_disk', 0)}, "
+            f"vertical: {usage.get('vertical_screenshots_on_disk', 0)})",
+        ]
+        if jobs:
+            lines.append("Recent capture jobs:")
+            for j in jobs:
+                lines.append(
+                    f"- #{j['id']} repo={j['github_id']} mode={j['capture_mode']} "
+                    f"status={j['status']} slices={j.get('captured_screenshots', 0)}"
+                )
+        else:
+            lines.append("No capture jobs recorded yet.")
+        return "\n".join(lines)
+
+    def _cmd_packages(self, _args: str) -> str:
+        pkgs = self.db.list_packages(limit=8) if hasattr(self.db, "list_packages") else []
+        if not pkgs:
+            return "No repository ZIP packages recorded yet."
+        lines = [f"Recent packages ({len(pkgs)}):"]
+        for p in pkgs:
+            lines.append(
+                f"- #{p['id']} repo={p['github_id']} {format_bytes(int(p.get('total_size_bytes', 0)))} "
+                f"parts={p.get('part_count', 1)} files={p.get('file_count', 0)} status={p['status']}"
+            )
+        return "\n".join(lines)
+
+    def _cmd_failed(self, _args: str) -> str:
+        from repoflux.delivery.delivery_queue import DeliveryQueueManager
+
+        items = DeliveryQueueManager(self.config, self.db).list_failed(limit=10)
+        if not items:
+            return "No failed or uncertain capture/delivery items."
+        lines = [f"Failed / uncertain items ({len(items)}):"]
+        for it in items:
+            err = str(it.get("last_error") or "unknown")[:80]
+            lines.append(
+                f"- {it['github_id']} {it['full_name']} [{it.get('pipeline_stage') or it.get('delivery_status')}]: {err}"
+            )
+        lines.append("Use /retry <github_id> or /retry all to requeue failed items.")
+        return "\n".join(lines)
+
+    def _cmd_retry(self, args: str) -> str:
+        from repoflux.delivery.delivery_queue import DeliveryQueueManager
+
+        tok = args.strip().lower()
+        if not tok:
+            return "Usage: /retry <github_id> | /retry all"
+        qm = DeliveryQueueManager(self.config, self.db)
+        if tok == "all":
+            cnt = qm.requeue_failed(include_uncertain=False)
+            return f"Requeued {cnt} failed item(s). Uncertain deliveries require local review."
+        if not tok.isdigit():
+            return "Invalid argument. Pass a numeric GitHub repository ID or 'all'."
+        gid = int(tok)
+        cnt = qm.requeue_failed(github_id=gid, include_uncertain=False)
+        if cnt == 0:
+            return (
+                f"Repository {gid} was not requeued (not found, already delivered, or uncertain)."
+            )
+        return f"Requeued repository {gid} for retry."

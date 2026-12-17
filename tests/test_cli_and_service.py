@@ -46,7 +46,7 @@ def test_config_validation_env_overrides_and_migration(
 
     migrated, changed = migrate_config_dict({"discovery": {"minimum_stars": 77}})
     assert changed is True
-    assert migrated["config_version"] == 2
+    assert migrated["config_version"] == 3
     assert migrated["discovery"]["minimum_stars"] == 77
     assert migrated["screenshot"]["width"] == 1080
 
@@ -244,8 +244,8 @@ def test_banner_and_cli_commands(
 ) -> None:
     monkeypatch.setattr("repoflux.health.check_internet_connectivity", lambda **_kw: False)
     banner = render_plain_banner()
-    assert f"Version {get_version()}" in banner
-    assert "Advanced Discovery & Automation Edition" in banner
+    assert f"v{get_version()}" in banner
+    assert "Full Repository Capture Edition" in banner
     assert "Dinesh Pathro" in banner
     assert "Discover. Capture. Deliver. Repeat." in banner
     assert "https://buymeacoffee.com/mrdineshpathro" in banner

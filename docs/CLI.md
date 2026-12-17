@@ -1,4 +1,4 @@
-# RepoFlux CLI Reference (v1.1.0)
+# RepoFlux CLI Reference (v1.2.0)
 
 Global flags (accepted before `<command>`):
 
@@ -73,3 +73,17 @@ Global flags (accepted before `<command>`):
 - `repoflux update [--check] [--channel stable|beta]` — Download, verify SHA-256 + detached signature, stage, and atomically apply a verified release (never auto-installs by default).
 - `repoflux rollback [--yes]` — Roll back to the previous installed release.
 - `repoflux update-history [--json]` — Show recorded update events from SQLite.
+
+---
+
+## v1.2.0 Commands & Flags
+
+- `repoflux capture [--url URL] [--full|--vertical|--combined|--readme|--extended] [--theme dark|light] [--extra PAGE...] [--no-package] [--send] [--resend] [--json]` — Local-only by default; requires `--send` to deliver to Telegram, and skips already-delivered repositories unless `--resend` is passed. Omit `--url` to process queued screenshot tasks.
+- `repoflux capture-mode [full|vertical|combined|readme|extended] [--json]` — View or update the default capture mode.
+- `repoflux delivery-mode [folder|screenshots|full|complete|preview] [--json]` — View or update the default Telegram delivery mode.
+- `repoflux screenshots [list|validate|retry] [target] [--limit N] [--json]` — Inspect captured folders/jobs, validate PNG sequences, or requeue failed screenshot tasks.
+- `repoflux packages [list|verify|rebuild] [target] [--limit N] [--json]` — List recorded ZIP packages, verify CRC/SHA-256/anti-traversal integrity, or rebuild a ZIP from its repository folder.
+- `repoflux queue resume [github_id] [--limit N] [--json]` — Resume partial Telegram V3 deliveries without duplicating already-sent messages or parts.
+- `repoflux queue failed [--limit N] [--json]` — List failed and uncertain capture/delivery items.
+- `repoflux doctor --browser [--quick] [--json]` — Inspect local/remote Chromium readiness, Pillow availability, and platform hints.
+- `repoflux dashboard --capture | --packages | --telegram | --system [--once]` — Dedicated v1.2.0 FluxCapture V3 and FluxPack dashboard panels displaying real measured counters only.
