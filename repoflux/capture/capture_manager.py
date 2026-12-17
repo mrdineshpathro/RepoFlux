@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from repoflux.capture.auto_scroll import ScrollReport, auto_scroll_page
 from repoflux.capture.browser import BrowserController, PageInspection
@@ -303,11 +304,13 @@ class CaptureManager:
         need_vertical = mode in {"vertical", "combined", "readme", "extended"}
         need_extra = mode == "extended"
 
-        if (not owner or not repo_name) and "github.com/" in clean_url:
-            parts = [p for p in clean_url.split("github.com/", 1)[1].split("/") if p]
-            if len(parts) >= 2:
-                owner = owner or parts[0]
-                repo_name = repo_name or parts[1]
+        if not owner or not repo_name:
+            parsed_url = urlsplit(clean_url)
+            if (parsed_url.hostname or "").lower() == "github.com":
+                parts = [p for p in parsed_url.path.split("/") if p]
+                if len(parts) >= 2:
+                    owner = owner or parts[0]
+                    repo_name = repo_name or parts[1]
         full_name = f"{owner}/{repo_name}" if (owner and repo_name) else dest_dir.name
 
         target_w = int(shot.get("width", 1080))
