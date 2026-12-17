@@ -809,10 +809,86 @@ def _migration_003_v1_2_0(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_004_v1_3_0(conn: sqlite3.Connection) -> None:
+    """Add v1.3.0 web dashboard authentication, sessions, audit log, and library indexes."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS web_users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'admin',
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_login_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS web_sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            csrf_token TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            ip_address TEXT,
+            user_agent TEXT,
+            revoked INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(user_id) REFERENCES web_users(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS web_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT,
+            action TEXT NOT NULL,
+            target TEXT,
+            ip_address TEXT,
+            outcome TEXT NOT NULL DEFAULT 'ok',
+            detail TEXT,
+            recorded_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS web_login_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ip_address TEXT NOT NULL,
+            username TEXT,
+            succeeded INTEGER NOT NULL DEFAULT 0,
+            attempted_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_web_sessions_expires ON web_sessions(expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_web_sessions_user ON web_sessions(user_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_web_login_ip_time ON web_login_attempts(ip_address, attempted_at)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_web_audit_time ON web_audit_log(recorded_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_repos_language ON repositories(language)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_repos_screenshot_status ON repositories(screenshot_status)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_repos_created_at ON repositories(repo_created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_repos_updated_at ON repositories(repo_updated_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_obs_observed_at ON repository_observations(observed_at)"
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", apply=_migration_001_initial),
     Migration(version=2, name="v1_1_0_advanced_schema", apply=_migration_002_v1_1_0),
     Migration(version=3, name="v1_2_0_full_capture_delivery", apply=_migration_003_v1_2_0),
+    Migration(version=4, name="v1_3_0_web_dashboard", apply=_migration_004_v1_3_0),
 ]
 
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version

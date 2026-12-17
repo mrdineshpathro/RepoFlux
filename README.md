@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-22c55e.svg"></a>
-  <a href="VERSION"><img alt="Version: v1.2.0" src="https://img.shields.io/badge/Version-v1.2.0-22d3ee.svg"></a>
+  <a href="VERSION"><img alt="Version: v1.3.0" src="https://img.shields.io/badge/Version-v1.3.0-22d3ee.svg"></a>
   <img alt="Python: 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-a855f7.svg">
   <img alt="Platform: Termux ARM64 | Kali Linux" src="https://img.shields.io/badge/Platform-Termux%20ARM64%20%7C%20Kali%20Linux-0ea5e9.svg">
 </p>
@@ -26,6 +26,13 @@
 RepoFlux requires **no AI model and no paid API**. It does **not** generate YouTube scripts, SEO titles, descriptions, hashtags, tags, voiceovers, or synthetic thumbnails, and it **never** clones, installs, or executes discovered software.
 
 ---
+
+## What's New in v1.3.0 — Professional Web Dashboard & Centralized Control
+
+- **Optional Lightweight Web Server (`repoflux/web/`, `repoflux[web]`)** — FastAPI + pure-Python Uvicorn + Pydantic + Jinja2 serving a versioned REST API under `/api/v1/` (18 API routers plus offline allowlisted Markdown `/api/v1/docs`), **FluxEvents** authenticated bounded SSE stream (`/api/v1/events/stream`, 25 event types), and live redacted log stream (`/api/v1/logs/stream`). Core CLI dependencies remain unchanged; no Node.js at runtime, no Docker, and no root required.
+- **Zero-CDN Offline Frontend & Optional PWA** — Locally bundled HTML5/CSS3/JS and zero-dependency responsive SVG charts (dark cyber theme default with light toggle, desktop sidebar + mobile bottom nav) across 21 routes (20 nav sections plus Capture Manager): Overview, Live Discovery (with custom `discovery.keywords`), Repositories (table/card, filters/sort/pagination, explicit resend confirmation), Trending (predicted `ViralScore` vs. measured growth), Hidden Gems, Watchlists, Favorites, Screenshot Gallery (lazy JPEG previews preserving originals, scrollable full-page, lightbox with zoom/swipe/keyboard), Capture Manager (local-only default), Packages (ZIP browse/verify/rebuild & SHA-256), Telegram (`@PostRepo_bot`, masked secrets), Delivery Queue (manual `delivery_uncertain` reconciliation), Analytics (15 real-data charts, 5 date ranges including Custom, CSV/JSON export), Scheduler, System Monitor (`FluxMonitor`), Live Logs, Settings, Backups, Updates, Documentation, and About. Optional PWA caches only public UI assets and `/offline` — never API responses or credentials — and clears caches on logout.
+- **Security by Default** — Binds `http://127.0.0.1:8080` only; non-loopback binding requires explicit `web.allow_remote_access: true`, `authentication_required: true`, and a configured admin password. Mandatory first-time admin setup (no default password), salted `scrypt` password hashing, SHA-256-hashed opaque `HttpOnly`/`SameSite=Lax` sessions, progressive lockout + IP rate cap, CSRF tokens, Host & strict Origin validation, 2 MiB body cap, per-IP rate limiting, strict CSP (`script-src 'self'`), secret redaction, anti-traversal containment (`is_safe_contained_file`), and SQLite audit logging. Interactive OpenAPI docs are disabled by default (`web.expose_docs: false`) and served offline behind auth when enabled.
+- **CLI, Monitoring & Safe Migrations** — Added `repoflux web {start,stop,restart,status,open,logs,password-reset,enable,disable,doctor}` (never spawning a duplicate automation worker/scheduler), `repoflux/monitoring/` (`FluxMonitor` + `get_health_report`), config v3 → v4 (`web`, `monitoring`, `analytics`, `scheduler`, `discovery.keywords`), and SQLite schema v3 → v4 (`web_users`, `web_sessions`, `web_audit_log`, `web_login_attempts`) preserving all existing data and credentials. See [docs/WEB_DASHBOARD.md](docs/WEB_DASHBOARD.md), [docs/WEB_API.md](docs/WEB_API.md), and [docs/WEB_SECURITY.md](docs/WEB_SECURITY.md).
 
 ## What's New in v1.2.0 — Full Repository Capture & Smart Folder Delivery
 
@@ -208,6 +215,9 @@ Global flags: `--home`, `-q/--quiet`, `--json`, `--plain`, `--no-color`, `--no-b
 
 ## Telegram, Boot, Updates & Troubleshooting Docs
 
+- [Web Dashboard Guide](docs/WEB_DASHBOARD.md)
+- [Web API Reference](docs/WEB_API.md)
+- [Web Security Model](docs/WEB_SECURITY.md)
 - [Installation & Android Termux Smoke-Test Checklist](docs/INSTALLATION.md)
 - [Configuration & Ranking Reference](docs/CONFIGURATION.md)
 - [Architecture & Delivery Semantics](docs/ARCHITECTURE.md)
@@ -246,19 +256,19 @@ No. Cleanup only removes `screenshot.png` files whose database record is confirm
 ## Roadmap
 
 - **v1.1.0 (Released — Advanced Discovery & Automation Edition):** Discovery V2 (15 strategies & 6 windows), ViralScore, star velocity tracking, hidden gems, quality filter with blocklists/allowlists, watchlists, Screenshot V2 presets & browser reuse, Telegram V2 (20 commands & inline action buttons), 11-state priority queue, adaptive Scheduler V2 modes, FluxGuard, 5-view dashboard, search/favorites/history/CSV-JSON export, encrypted backups, and multi-profile GitHub tokens.
-- **v1.2.0:** Mobile-friendly local web dashboard, live service status, browser-based settings, repository search history.
-- **v1.3.0:** Docker support, Raspberry Pi support, Ubuntu support, expanded Linux compatibility.
+- **v1.2.0 (Released — Full Repository Capture & Smart Folder Delivery):** FluxCapture V3, FluxSlice 9:16 vertical slicing, FluxQuality validation, FluxPack per-repository verified ZIP archives & splitting, Telegram Smart Folder Delivery V3 (26 commands, 18-stage pipeline, component-level resume), and SQLite/config v3 migration.
+- **v1.3.0 (Current — Professional Web Dashboard & Centralized Control):** Optional FastAPI/Uvicorn web dashboard (`repoflux[web]`), versioned `/api/v1/` REST API, FluxEvents SSE streams, FluxMonitor, zero-CDN dark/light responsive UI (20 nav sections + Capture Manager), 15 real-data analytics charts, optional PWA, `repoflux web` CLI lifecycle commands, and SQLite/config v4 migration.
 - **v1.4.0:** GitLab and Codeberg discovery, multi-source repository monitoring.
 - **v1.5.0:** Discord notifications, webhook delivery, multiple Telegram destinations, custom notification schedules.
 - **v2.0.0:** Plugin architecture, multiple user profiles, advanced repository analytics, centralized instance management.
 
 ---
 
-## Platform Testing Status (v1.1.0)
+## Platform Testing Status (v1.3.0)
 
-- **Automated tests & static checks (Debian 12 `x86_64`, Python 3.11.2):** Passed — `pytest -v` (73 tests covering all v1.0.0 suites plus v1.1.0 velocity, ViralScore, hidden gems, quality filter blocklists/allowlists/mirrors, watchlists, real v1.0.0 → v1.1.0 SQLite migration with pre-migration backup, AES-256-GCM encrypted backup/restore, Telegram 20 commands/callbacks/dedup, storage protection & gzip logs, screenshot presets & browser reset, scheduler daily cap/priority/modes, FluxGuard, exports, dashboard views, and CLI smoke commands), `ruff check`, `ruff format --check`, `bandit` (0 issues), `pip-audit`, `bash -n scripts/*.sh`, secret scan, and release artifact build + `SHA256SUMS` verification (`RepoFlux-v1.1.0.tar.gz`, `RepoFlux-v1.1.0.zip`, wheel, sdist, `RELEASE_NOTES.md`).
-- **Android Termux ARM64 (real device):** Not executed on physical hardware (Termux package availability for `x11-repo`/`chromium` and `python-cryptography` is not verified live on a phone in this environment). Complete the smoke-test checklist in [docs/INSTALLATION.md](docs/INSTALLATION.md).
-- **Kali Linux (live host), live Chromium rendering, live Telegram Bot API delivery, Termux:Boot/wake-lock, `Termux:API` battery/Wi-Fi commands, and external `gpg`/`minisign` binaries:** Not executed in this build environment.
+- **Automated tests & static checks (Debian 12 `x86_64`, Python 3.11.2, desktop/sandbox only):** Passed — `pytest` (**109 passed**, including all 92 v1.0.0–v1.2.0 tests plus 17 new `tests/web/` suites covering `scrypt` hashing, first-time setup, `HttpOnly`/`SameSite=Lax` sessions, SHA-256 token storage, lockout/expiration, CSRF, Host/Origin validation, 413 body limit, 429 rate limit, security headers, offline auth-gated OpenAPI docs, path-traversal/symlink escape blocking, secret redaction in settings/Telegram/logs/events, all 18 `/api/v1/` routers, 15 analytics series + custom date range + CSV/JSON export, gallery JPEG previews preserving original PNGs, local-only manual capture, duplicate/uncertain delivery guards & resolution, encrypted/plaintext backup download guards, update/rollback guards, FluxEvents SSE live & reconnect replay, all 21 offline HTML pages with zero inline scripts/CDN, PWA manifest/service worker, `discovery.keywords`, `repoflux web` CLI lifecycle & non-loopback bind guard, and real v1.2.0 → v1.3.0 SQLite/config migration against a seeded v1.2.0 baseline with pre-migration backup), `node --check` (all 8 JS modules + `service-worker.js`), `ruff check`, `ruff format --check` (105 files), `bandit -c pyproject.toml -r repoflux` (0 issues), `pip-audit -r requirements.txt` (0 known vulnerabilities), `bash -n scripts/*.sh`, secret scan, and v1.3.0 release artifact build (`RepoFlux-v1.3.0.{tar.gz,zip}`, wheel, sdist, `SHA256SUMS`, `RELEASE_NOTES.md`) with wheel asset verification.
+- **Android Termux ARM64 (real device):** Not executed on physical hardware. In particular, building/installing `pydantic-core` on Termux (via `pkg install rust` or an optional TUR PyPI wheel index), `x11-repo`/`chromium`, `Termux:API` battery/Wi-Fi commands, `termux-open-url`, Termux:Boot/wake-lock, and mobile PWA install prompts have **not** been tested on a real phone. Complete the smoke-test checklist in [docs/INSTALLATION.md](docs/INSTALLATION.md) and see [docs/WEB_DASHBOARD.md](docs/WEB_DASHBOARD.md).
+- **Real browser rendering, Kali Linux live host, live headless Chromium capture against `github.com`, live `@PostRepo_bot` Telegram uploads, LAN HTTPS reverse-proxy setup, and external `gpg`/`minisign` or `REPOFLUX_SIGNING_KEY` signing:** Not executed in this sandbox environment.
 
 ---
 

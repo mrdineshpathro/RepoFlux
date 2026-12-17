@@ -4,6 +4,7 @@ rich>=13.7.0,<15.0.0
 tzdata>=2024.1
 # Optional: authenticated encryption for backups containing .env credentials
 # Install via `pip install 'repoflux[security]'` or `pkg install python-cryptography` (Termux)
-# Optional: C-accelerated PNG stitching, slicing, and lossless optimization (pure-Python fallback built in)
+# Optional: C-accelerated PNG stitching, slicing, lossless optimization, and web thumbnails (pure-Python fallback built in)
 # Install via `pip install 'repoflux[image]'`, `pkg install python-pillow` (Termux), or `apt install python3-pil`
-
+# Optional: Professional Web Dashboard & REST API (FastAPI + pure-Python Uvicorn + Pydantic v2 + Jinja2)
+# Install via `pip install 'repoflux[web]'` (on Termux ARM64, pydantic-core is not in termux-packages; see docs/INSTALLATION.md)

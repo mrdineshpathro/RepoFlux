@@ -155,3 +155,16 @@ Key new sections/keys:
 - `performance`: `wifi_only_upload`, `charging_only_capture`, `min_free_ram_mb`, `browser_concurrency` (`1`).
 
 Environment overrides: `REPOFLUX_CAPTURE_MODE`, `REPOFLUX_DELIVERY_MODE`, `REPOFLUX_PACKAGING_ENABLED`, `REPOFLUX_DATE_WISE_FOLDERS`, `REPOFLUX_WIFI_ONLY_UPLOAD`, `REPOFLUX_CHARGING_ONLY_CAPTURE`.
+
+## v1.3.0 Configuration (`config_version: 4`)
+
+Existing v1.0.0–v1.2.0 `config.yaml` files are migrated automatically without losing user settings or credentials.
+
+New sections & keys:
+- `discovery.keywords` (`[]`): Up to 20 optional custom search keywords appended into discovery queries.
+- `scheduler`: `preferred_delivery_hours` (`[]`), `active_days` (`mon`–`sun`), `maintenance_windows` (`[]`).
+- `web`: `enabled` (`true`), `host` (`127.0.0.1`), `port` (`8080`), `authentication_required` (`true`), `allow_remote_access` (`false`), `allowed_hosts` (`[]`), `session_timeout_minutes` (`60`), `theme` (`dark`), `live_updates` (`true`), `pwa_enabled` (`true`), `expose_docs` (`false`), `max_request_body_bytes` (`2097152`), `preview_cache_mb` (`128`).
+- `monitoring`: `enabled` (`true`), `refresh_interval_seconds` (`15`), `battery_monitoring` (`true`), `memory_monitoring` (`true`), `storage_monitoring` (`true`).
+- `analytics`: `enabled` (`true`), `default_date_range` (`7`), `export_enabled` (`true`).
+
+Environment overrides: `REPOFLUX_WEB_ENABLED`, `REPOFLUX_WEB_HOST`, `REPOFLUX_WEB_PORT`, `REPOFLUX_WEB_ALLOW_REMOTE`, `REPOFLUX_WEB_SESSION_TIMEOUT`, `REPOFLUX_WEB_THEME`, `REPOFLUX_WEB_LIVE_UPDATES`, `REPOFLUX_WEB_PWA_ENABLED`, `REPOFLUX_MONITOR_INTERVAL`. See [WEB_DASHBOARD.md](WEB_DASHBOARD.md) and [WEB_SECURITY.md](WEB_SECURITY.md).

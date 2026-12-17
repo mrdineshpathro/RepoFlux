@@ -17,6 +17,7 @@ from repoflux.security import (
     GLOBAL_REDACTOR,
     SecurityError,
     ensure_private_dir,
+    is_loopback_host,
     parse_env_file,
     sanitize_profile_name,
     validate_github_repo_slug,
@@ -26,7 +27,7 @@ from repoflux.security import (
 )
 from repoflux.utils import deep_merge, is_valid_timezone
 
-CURRENT_CONFIG_VERSION = 3
+CURRENT_CONFIG_VERSION = 4
 
 SCHEDULER_MODE_INTERVALS: dict[str, int] = {
     "eco": 43200,
@@ -115,6 +116,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "partition_large_queries": True,
         "partition_threshold": 500,
         "languages": [],
+        "keywords": [],
         "topics": [],
         "excluded_topics": [],
         "excluded_owners": [],
@@ -365,6 +367,38 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backup_count": 5,
         "json_format": False,
     },
+    "web": {
+        "enabled": True,
+        "host": "127.0.0.1",
+        "port": 8080,
+        "authentication_required": True,
+        "allow_remote_access": False,
+        "allowed_hosts": [],
+        "session_timeout_minutes": 60,
+        "theme": "dark",
+        "live_updates": True,
+        "pwa_enabled": True,
+        "expose_docs": False,
+        "max_request_body_bytes": 2 * 1024 * 1024,
+        "preview_cache_mb": 128,
+    },
+    "monitoring": {
+        "enabled": True,
+        "refresh_interval_seconds": 15,
+        "battery_monitoring": True,
+        "memory_monitoring": True,
+        "storage_monitoring": True,
+    },
+    "analytics": {
+        "enabled": True,
+        "default_date_range": 7,
+        "export_enabled": True,
+    },
+    "scheduler": {
+        "preferred_delivery_hours": [],
+        "active_days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        "maintenance_windows": [],
+    },
 }
 
 
@@ -405,6 +439,9 @@ class RuntimePaths:
     supervisor_pid_file: Path
     lock_file: Path
     update_lock_file: Path
+    web_pid_file: Path
+    web_lock_file: Path
+    preview_cache_dir: Path
 
     @classmethod
     def from_home(
@@ -451,6 +488,9 @@ class RuntimePaths:
             supervisor_pid_file=run_dir / "supervisor.pid",
             lock_file=run_dir / "repoflux.lock",
             update_lock_file=run_dir / "update.lock",
+            web_pid_file=run_dir / "web.pid",
+            web_lock_file=run_dir / "web.lock",
+            preview_cache_dir=tmp_dir / "previews",
         )
 
     def ensure_dirs(self) -> None:
@@ -602,6 +642,22 @@ class RepoFluxConfig:
         return self.data["logging"]
 
     @property
+    def web(self) -> dict[str, Any]:
+        return self.data["web"]
+
+    @property
+    def monitoring(self) -> dict[str, Any]:
+        return self.data["monitoring"]
+
+    @property
+    def analytics(self) -> dict[str, Any]:
+        return self.data["analytics"]
+
+    @property
+    def scheduler(self) -> dict[str, Any]:
+        return self.data["scheduler"]
+
+    @property
     def categories_registry(self) -> CategoryRegistry:
         return CategoryRegistry(self.paths.categories_file)
 
@@ -623,17 +679,23 @@ class RepoFluxConfig:
     def to_safe_dict(self) -> dict[str, Any]:
         """Return a deep copy of config excluding all secret credentials."""
         safe = deepcopy(self.data)
+        has_github_token = bool(self.active_github_token())
+        has_telegram_token = bool(self.credentials.telegram_bot_token)
+        has_telegram_chat_id = bool(self.credentials.telegram_chat_id)
         safe["_runtime"] = {
             "home": str(self.paths.home),
             "repositories_dir": str(self.paths.repositories_dir),
             "packages_dir": str(self.paths.packages_dir),
             "config_file": str(self.paths.config_file),
             "env_file_present": self.paths.env_file.is_file(),
-            "github_token_configured": bool(self.active_github_token()),
+            "github_token_configured": has_github_token,
+            "github_token_masked": "••••••••" if has_github_token else "",
             "github_active_profile": str(self.github.get("active_profile", "default")),
             "github_token_profiles": sorted(self.credentials.github_tokens.keys()),
-            "telegram_bot_token_configured": bool(self.credentials.telegram_bot_token),
-            "telegram_chat_id_configured": bool(self.credentials.telegram_chat_id),
+            "telegram_bot_token_configured": has_telegram_token,
+            "telegram_bot_token_masked": "••••••••" if has_telegram_token else "",
+            "telegram_chat_id_configured": has_telegram_chat_id,
+            "telegram_chat_id_masked": "••••••••" if has_telegram_chat_id else "",
             "telegram_bot_username": self.credentials.telegram_bot_username,
         }
         return safe
@@ -731,6 +793,15 @@ def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str,
     }
     str_map["REPOFLUX_CAPTURE_MODE"] = ("screenshot", "capture_mode")
     str_map["REPOFLUX_DELIVERY_MODE"] = ("telegram", "delivery_mode")
+    str_map["REPOFLUX_WEB_HOST"] = ("web", "host")
+    str_map["REPOFLUX_WEB_THEME"] = ("web", "theme")
+    int_map["REPOFLUX_WEB_PORT"] = ("web", "port")
+    int_map["REPOFLUX_WEB_SESSION_TIMEOUT"] = ("web", "session_timeout_minutes")
+    int_map["REPOFLUX_MONITOR_INTERVAL"] = ("monitoring", "refresh_interval_seconds")
+    bool_map["REPOFLUX_WEB_ENABLED"] = ("web", "enabled")
+    bool_map["REPOFLUX_WEB_ALLOW_REMOTE"] = ("web", "allow_remote_access")
+    bool_map["REPOFLUX_WEB_LIVE_UPDATES"] = ("web", "live_updates")
+    bool_map["REPOFLUX_WEB_PWA_ENABLED"] = ("web", "pwa_enabled")
 
     for env_key, (section, field_name) in str_map.items():
         val = env.get(env_key)
@@ -918,6 +989,48 @@ def validate_config(data: dict[str, Any]) -> None:
     _check_int_range(log_cfg, "max_bytes", 10240, 100 * 1024 * 1024, "logging", errors)
     _check_int_range(log_cfg, "backup_count", 1, 50, "logging", errors)
 
+    web_cfg = data.get("web", {})
+    web_host = str(web_cfg.get("host", "127.0.0.1")).strip()
+    if not web_host or any(ch.isspace() for ch in web_host):
+        errors.append("web.host must be a non-empty hostname or IP without whitespace.")
+    elif not is_loopback_host(web_host) and not bool(web_cfg.get("allow_remote_access", False)):
+        errors.append(
+            "web.host is non-loopback but web.allow_remote_access is false. "
+            "Enable allow_remote_access explicitly to bind outside loopback."
+        )
+    if bool(web_cfg.get("allow_remote_access", False)) and not bool(
+        web_cfg.get("authentication_required", True)
+    ):
+        errors.append("web.authentication_required must be true when allow_remote_access is true.")
+    _check_int_range(web_cfg, "port", 1, 65535, "web", errors)
+    _check_int_range(web_cfg, "session_timeout_minutes", 5, 43200, "web", errors)
+    _check_int_range(web_cfg, "max_request_body_bytes", 4096, 64 * 1024 * 1024, "web", errors)
+    _check_int_range(web_cfg, "preview_cache_mb", 8, 2048, "web", errors)
+    if str(web_cfg.get("theme", "dark")).lower() not in VALID_THEMES:
+        errors.append(f"web.theme must be one of {sorted(VALID_THEMES)}.")
+    if not isinstance(web_cfg.get("allowed_hosts", []), list):
+        errors.append("web.allowed_hosts must be a list of hostnames.")
+
+    mon_cfg = data.get("monitoring", {})
+    _check_int_range(mon_cfg, "refresh_interval_seconds", 2, 3600, "monitoring", errors)
+
+    ana_cfg = data.get("analytics", {})
+    _check_int_range(ana_cfg, "default_date_range", 1, 365, "analytics", errors)
+
+    sch_cfg = data.get("scheduler", {})
+    if not isinstance(sch_cfg.get("preferred_delivery_hours", []), list):
+        errors.append("scheduler.preferred_delivery_hours must be a list of hours (0-23).")
+    else:
+        for h in sch_cfg.get("preferred_delivery_hours", []):
+            if not isinstance(h, int) or isinstance(h, bool) or h < 0 or h > 23:
+                errors.append(f"scheduler.preferred_delivery_hours entry {h!r} must be 0-23.")
+    valid_days = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+    active_days = sch_cfg.get("active_days", [])
+    if not isinstance(active_days, list) or not all(
+        str(d).strip().lower() in valid_days for d in active_days
+    ):
+        errors.append("scheduler.active_days entries must be in mon..sun.")
+
     if errors:
         raise ConfigError("Invalid configuration:\n- " + "\n- ".join(errors))
 
@@ -1006,6 +1119,12 @@ class ConfigManager:
         merged["updates"]["channel"] = str(merged["updates"]["channel"]).lower()
         merged["updates"]["signature_backend"] = str(merged["updates"]["signature_backend"]).lower()
         merged["logging"]["level"] = str(merged["logging"]["level"]).upper()
+        merged["web"]["theme"] = str(merged["web"].get("theme", "dark")).lower()
+        merged["web"]["host"] = str(merged["web"].get("host", "127.0.0.1")).strip() or "127.0.0.1"
+        if isinstance(merged.get("scheduler", {}).get("active_days"), list):
+            merged["scheduler"]["active_days"] = [
+                str(d).strip().lower() for d in merged["scheduler"]["active_days"]
+            ]
 
         validate_config(merged)
 

@@ -172,3 +172,7 @@ Run these checks manually on your target Android Termux ARM64 device before rely
   - **Kali / Debian Linux:** `pip install "repoflux[image]"` (or `pip install "repoflux[all]"` for `security` + `image`)
 - **Remote Chromium (optional):** Never assume desktop browser binaries run natively on Android. Use native Termux Chromium or explicitly configure `screenshot.remote_url` pointing to a Chromium CDP endpoint you control.
 - Verify browser readiness with `repoflux doctor --browser`.
+
+## v1.3.0 Additions (Optional Web Dashboard)
+
+Install the optional web dashboard extra with `pip install 'repoflux[web]'` or `bash scripts/install.sh --with-web` (use `--skip-web` to bypass the prompt). Core CLI features continue to work without `repoflux[web]`. On Android Termux, `python-pydantic` / `python-pydantic-core` are not currently packaged in official `termux-packages`; see [WEB_DASHBOARD.md](WEB_DASHBOARD.md) for `pkg install rust` or optional TUR PyPI wheel options.

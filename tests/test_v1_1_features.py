@@ -83,10 +83,10 @@ def _sample_repo(github_id: int = 1001, **overrides: Any) -> dict[str, Any]:
 
 
 def test_version_and_edition() -> None:
-    assert get_version() == "1.2.0"
-    assert EDITION == "Full Repository Capture & Smart Folder Delivery"
-    assert CURRENT_CONFIG_VERSION == 3
-    assert LATEST_SCHEMA_VERSION == 3
+    assert get_version() == "1.3.0"
+    assert EDITION == "Professional Web Dashboard & Centralized Control"
+    assert CURRENT_CONFIG_VERSION == 4
+    assert LATEST_SCHEMA_VERSION == 4
 
 
 def test_velocity_requires_observations_and_computes_deltas() -> None:
@@ -346,8 +346,8 @@ def test_real_v1_0_0_to_v1_1_0_migration_preserves_data_and_creates_backup(tmp_p
 
     db = Database(db_path)
     applied = db.initialize(backup_before_migration=True)
-    assert applied == [2, 3]
-    assert db.schema_version() == 3
+    assert applied == [2, 3, 4]
+    assert db.schema_version() == 4
     assert db.last_migration_backup is not None and db.last_migration_backup.is_file()
 
     # Legacy delivered repo ID preserved & still treated as duplicate.
@@ -370,7 +370,7 @@ def test_real_v1_0_0_to_v1_1_0_migration_preserves_data_and_creates_backup(tmp_p
         {"config_version": 1, "discovery": {"scan_interval_seconds": 9000, "minimum_stars": 33}}
     )
     assert changed is True
-    assert migrated["config_version"] == 3
+    assert migrated["config_version"] == 4
     assert migrated["discovery"]["scan_interval_seconds"] == 9000
     assert migrated["discovery"]["minimum_stars"] == 33
     assert migrated["discovery"]["mode"] == "custom"

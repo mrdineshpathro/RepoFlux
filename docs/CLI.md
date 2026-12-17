@@ -1,4 +1,4 @@
-# RepoFlux CLI Reference (v1.2.0)
+# RepoFlux CLI Reference (v1.3.0)
 
 Global flags (accepted before `<command>`):
 
@@ -87,3 +87,18 @@ Global flags (accepted before `<command>`):
 - `repoflux queue failed [--limit N] [--json]` — List failed and uncertain capture/delivery items.
 - `repoflux doctor --browser [--quick] [--json]` — Inspect local/remote Chromium readiness, Pillow availability, and platform hints.
 - `repoflux dashboard --capture | --packages | --telegram | --system [--once]` — Dedicated v1.2.0 FluxCapture V3 and FluxPack dashboard panels displaying real measured counters only.
+
+## v1.3.0 Web Dashboard Commands
+
+All `repoflux web` commands share the same runtime directory, SQLite database, and configuration as the CLI and never spawn a second automation worker or scheduler.
+
+- `repoflux web start [--host 127.0.0.1] [--port 8080] [--foreground] [--json]` — Start the optional web dashboard server (requires `repoflux[web]` and `web.enabled: true`; refuses non-loopback hosts unless `web.allow_remote_access: true`, auth enabled, and an admin user exists).
+- `repoflux web stop [--json]` — Stop the running web dashboard server.
+- `repoflux web restart [--host ...] [--port ...] [--json]` — Restart the web dashboard server.
+- `repoflux web status [--json]` — Show enabled/installed/running state, bind address, URL, and admin setup status.
+- `repoflux web open` — Open the dashboard URL via `termux-open-url` (Termux) or the system default browser.
+- `repoflux web logs [--lines 80]` — Print trailing secret-redacted lines from `logs/web.log`.
+- `repoflux web password-reset [--username admin] [--password-stdin]` — Create or reset the administrator password and revoke all existing browser sessions.
+- `repoflux web enable [--json]` — Set `web.enabled: true`.
+- `repoflux web disable [--json]` — Set `web.enabled: false` and stop any running web server.
+- `repoflux web doctor [--json]` — Check web dependencies, enabled state, bind security, admin account, process status, and bundled static assets.

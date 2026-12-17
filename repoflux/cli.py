@@ -564,6 +564,44 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pkr.add_argument("target", help="Folder name or GitHub ID.")
     p_pkr.add_argument("--json", dest="cmd_json", action="store_true")
 
+    p_web = sub.add_parser(
+        "web", help="Manage the local RepoFlux Web Dashboard server (no duplicate worker)."
+    )
+    web_sub = p_web.add_subparsers(dest="web_action")
+    p_ws = web_sub.add_parser("start", help="Start the web dashboard server.")
+    p_ws.add_argument("--host", help="Bind host (default 127.0.0.1; non-loopback requires opt-in).")
+    p_ws.add_argument("--port", type=int, help="Bind port (default 8080).")
+    p_ws.add_argument("--foreground", action="store_true", help="Run Uvicorn in the foreground.")
+    p_ws.add_argument("--json", dest="cmd_json", action="store_true")
+    p_wstp = web_sub.add_parser("stop", help="Stop the running web dashboard server.")
+    p_wstp.add_argument("--json", dest="cmd_json", action="store_true")
+    p_wr = web_sub.add_parser("restart", help="Restart the web dashboard server.")
+    p_wr.add_argument("--host", help="Bind host override.")
+    p_wr.add_argument("--port", type=int, help="Bind port override.")
+    p_wr.add_argument("--json", dest="cmd_json", action="store_true")
+    p_wst = web_sub.add_parser("status", help="Show web dashboard status and bind address.")
+    p_wst.add_argument("--json", dest="cmd_json", action="store_true")
+    web_sub.add_parser("open", help="Open the web dashboard in the default browser.")
+    p_wl = web_sub.add_parser("logs", help="Display recent redacted web server logs.")
+    p_wl.add_argument("--lines", "-n", type=int, default=80, help="Trailing lines to display.")
+    p_wpr = web_sub.add_parser(
+        "password-reset", help="Create or reset the web dashboard administrator password."
+    )
+    p_wpr.add_argument(
+        "--username", default="admin", help="Administrator username (default: admin)."
+    )
+    p_wpr.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read the new password from stdin (first line) instead of prompting.",
+    )
+    p_wen = web_sub.add_parser("enable", help="Enable the web dashboard in configuration.")
+    p_wen.add_argument("--json", dest="cmd_json", action="store_true")
+    p_wdis = web_sub.add_parser("disable", help="Disable the web dashboard and stop if running.")
+    p_wdis.add_argument("--json", dest="cmd_json", action="store_true")
+    p_wdoc = web_sub.add_parser("doctor", help="Run web dashboard readiness and security checks.")
+    p_wdoc.add_argument("--json", dest="cmd_json", action="store_true")
+
     p_ver = sub.add_parser("version", help="Display the installed RepoFlux version.")
     p_ver.add_argument("--json", dest="cmd_json", action="store_true", help="Output JSON.")
 
@@ -1484,6 +1522,12 @@ def _dispatch(
         if not _confirm(prompt, yes=bool(args.yes)):
             return EXIT_OK
         svc.stop()
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            from repoflux.web.server import WebServiceManager
+
+            WebServiceManager(cfg, cm, db).stop()
         svc.disable_boot(use_systemd=False)
         svc.disable_boot(use_systemd=True)
         db.close()
@@ -2487,6 +2531,167 @@ def _dispatch(
             else:
                 err_console.print(f"Rebuild failed: {res.error}")
             return EXIT_OK if res.success else EXIT_ERROR
+
+    if cmd == "web":
+        from collections import deque
+
+        from repoflux.security import redact_text
+        from repoflux.web.auth import AuthError, AuthService
+        from repoflux.web.server import WebServiceError, WebServiceManager
+
+        action = args.web_action or "status"
+        wm = WebServiceManager(cfg, cm, db)
+        try:
+            if action == "start":
+                if getattr(args, "foreground", False):
+                    return wm.run_foreground(host=args.host, port=args.port)
+                pid = wm.start_background(host=args.host, port=args.port)
+                url = wm.dashboard_url(host=args.host, port=args.port)
+                if as_json:
+                    print(json.dumps({"started": True, "pid": pid, "url": url}))
+                else:
+                    console.print(
+                        f"[green]RepoFlux web dashboard started (PID {pid}) at {url}[/green]"
+                    )
+                    if not db.has_any_web_user():
+                        console.print(
+                            "First-time setup: open the URL above to create an administrator password, "
+                            "or run `repoflux web password-reset`."
+                        )
+                return EXIT_OK
+
+            if action == "stop":
+                stopped = wm.stop()
+                if as_json:
+                    print(json.dumps({"stopped": stopped}))
+                else:
+                    console.print(
+                        "RepoFlux web dashboard stopped."
+                        if stopped
+                        else "RepoFlux web dashboard is not running."
+                    )
+                return EXIT_OK
+
+            if action == "restart":
+                wm.stop()
+                pid = wm.start_background(host=args.host, port=args.port)
+                url = wm.dashboard_url(host=args.host, port=args.port)
+                if as_json:
+                    print(json.dumps({"restarted": True, "pid": pid, "url": url}))
+                else:
+                    console.print(
+                        f"[green]RepoFlux web dashboard restarted (PID {pid}) at {url}[/green]"
+                    )
+                return EXIT_OK
+
+            if action == "status":
+                st = wm.status()
+                if as_json:
+                    print(json.dumps(st, indent=2))
+                else:
+                    tbl = Table(title="RepoFlux Web Dashboard", header_style="bold cyan")
+                    tbl.add_column("Field")
+                    tbl.add_column("Value")
+                    tbl.add_row("Enabled", "yes" if st["enabled"] else "no")
+                    tbl.add_row("Web deps installed", "yes" if st["installed"] else "no")
+                    tbl.add_row("Running", f"yes (PID {st['pid']})" if st["running"] else "no")
+                    tbl.add_row("Bind", f"{st['host']}:{st['port']}")
+                    tbl.add_row("URL", str(st["url"]))
+                    tbl.add_row(
+                        "Remote LAN access", "enabled" if st["allow_remote_access"] else "disabled"
+                    )
+                    tbl.add_row(
+                        "Admin account", "configured" if st["admin_configured"] else "not set"
+                    )
+                    tbl.add_row("Log file", str(st["log_file"]))
+                    console.print(tbl)
+                return EXIT_OK
+
+            if action == "open":
+                opened, url = wm.open_browser()
+                if opened:
+                    console.print(f"Opened {url}")
+                else:
+                    console.print(f"Open the dashboard in your browser: {url}")
+                return EXIT_OK
+
+            if action == "logs":
+                lf = wm.log_file
+                if not lf.is_file():
+                    console.print(f"No web log file yet at {lf}")
+                    return EXIT_OK
+                n = max(1, min(2000, int(args.lines)))
+                with lf.open("r", encoding="utf-8", errors="replace") as fh:
+                    tail = deque(fh, maxlen=n)
+                for line in tail:
+                    sys.stdout.write(redact_text(line))
+                return EXIT_OK
+
+            if action == "password-reset":
+                username = str(args.username or "admin").strip()
+                if getattr(args, "password_stdin", False):
+                    raw_pw = sys.stdin.readline().rstrip("\r\n")
+                else:
+                    raw_pw = getpass.getpass(f"New password for '{username}' (min 8 chars): ")
+                    confirm_pw = getpass.getpass("Confirm new password: ")
+                    if raw_pw != confirm_pw:
+                        err_console.print("Passwords do not match.")
+                        return EXIT_ERROR
+                am = AuthService(db)
+                try:
+                    _sess, token = am.setup_admin(
+                        username,
+                        raw_pw,
+                        ip_address="cli",
+                        user_agent="repoflux-cli",
+                        allow_reset=True,
+                    )
+                    # CLI does not retain the issued browser session cookie.
+                    am.logout(token, username=username, ip_address="cli")
+                except AuthError as exc:
+                    err_console.print(str(exc))
+                    return EXIT_ERROR
+                console.print(
+                    f"[green]Administrator password updated for '{username}'. Existing sessions revoked.[/green]"
+                )
+                return EXIT_OK
+
+            if action in {"enable", "disable"}:
+                from copy import deepcopy
+
+                want = action == "enable"
+                data = deepcopy(cfg.data)
+                web_sec = dict(data.get("web") or {})
+                web_sec["enabled"] = want
+                data["web"] = web_sec
+                cm.save_config_dict(data)
+                stopped = wm.stop() if not want else False
+                if as_json:
+                    print(json.dumps({"enabled": want, "stopped": stopped}))
+                else:
+                    msg = "Web dashboard enabled." if want else "Web dashboard disabled."
+                    if stopped:
+                        msg += " Running server stopped."
+                    console.print(msg)
+                return EXIT_OK
+
+            if action == "doctor":
+                checks = wm.doctor()
+                has_err = any(c["status"] == "error" for c in checks)
+                if as_json:
+                    print(json.dumps({"ok": not has_err, "checks": checks}, indent=2))
+                else:
+                    tbl = Table(title="Web Dashboard Doctor", header_style="bold cyan")
+                    tbl.add_column("Check")
+                    tbl.add_column("Status")
+                    tbl.add_column("Detail")
+                    for c in checks:
+                        tbl.add_row(c["name"], c["status"].upper(), c["detail"])
+                    console.print(tbl)
+                return EXIT_ERROR if has_err else EXIT_OK
+        except WebServiceError as exc:
+            err_console.print(str(exc))
+            return EXIT_ERROR
 
     err_console.print(f"Unknown command: {cmd}")
     return EXIT_USAGE

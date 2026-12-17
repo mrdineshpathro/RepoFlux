@@ -57,7 +57,7 @@
 
   <!-- Version & platform badges -->
   <rect x="210" y="148" width="76" height="24" rx="12" fill="#16213a" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="248" y="164" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#22c55e">v1.0.0</text>
+  <text x="248" y="164" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#22c55e">v1.3.0</text>
 
   <rect x="296" y="148" width="128" height="24" rx="12" fill="#16213a" stroke="#a855f7" stroke-width="1.2"/>
   <text x="360" y="164" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="600" fill="#d8b4fe">TERMUX · LINUX</text>

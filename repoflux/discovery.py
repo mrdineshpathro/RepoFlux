@@ -408,6 +408,18 @@ class DiscoveryEngine:
                         cat,
                     )
 
+        custom_keywords = [str(k).strip() for k in (disc.get("keywords") or []) if str(k).strip()]
+        for raw_kw in custom_keywords[:20]:
+            safe_kw = raw_kw.replace('"', "").strip()
+            if safe_kw:
+                q_kw = f'"{safe_kw}"' if " " in safe_kw else safe_kw
+                add(
+                    "category",
+                    [q_kw, "in:name,description,readme", *base, f"pushed:>={_date_str(180)}"],
+                    "stars",
+                    None,
+                )
+
         return plan
 
     def _passes_filters(self, repo: dict[str, Any]) -> bool:

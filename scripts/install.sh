@@ -15,6 +15,8 @@ NON_INTERACTIVE=0
 SKIP_BROWSER=0
 SKIP_SETUP=0
 SKIP_TESTS=0
+INSTALL_WEB=0
+SKIP_WEB=0
 
 usage() {
     cat <<EOF
@@ -22,6 +24,8 @@ Usage: bash scripts/install.sh [options]
 
 Options:
   --non-interactive   Accept safe defaults without prompting
+  --with-web          Install optional web dashboard dependencies (repoflux[web])
+  --skip-web          Skip installing/prompting for optional web dashboard dependencies
   --skip-browser      Skip installing/checking Chromium package
   --skip-setup        Skip running the interactive setup wizard
   --skip-tests        Skip post-install connectivity/screenshot tests
@@ -32,6 +36,8 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --non-interactive) NON_INTERACTIVE=1; shift ;;
+        --with-web) INSTALL_WEB=1; shift ;;
+        --skip-web) SKIP_WEB=1; shift ;;
         --skip-browser) SKIP_BROWSER=1; shift ;;
         --skip-setup) SKIP_SETUP=1; shift ;;
         --skip-tests) SKIP_TESTS=1; shift ;;
@@ -235,6 +241,7 @@ mkdir -p \
     "${REPOFLUX_HOME}/logs" \
     "${REPOFLUX_HOME}/backups" \
     "${REPOFLUX_HOME}/tmp" \
+    "${REPOFLUX_HOME}/tmp/previews" \
     "${REPOFLUX_HOME}/run" \
     "${REPOFLUX_HOME}/releases"
 chmod 700 "${REPOFLUX_HOME}" "${REPOFLUX_HOME}/config" "${REPOFLUX_HOME}/data" "${REPOFLUX_HOME}/repositories" "${REPOFLUX_HOME}/packages" "${REPOFLUX_HOME}/backups" 2>/dev/null || true
@@ -264,6 +271,26 @@ info "Installing RepoFlux and lightweight dependencies..."
 "${VENV_DIR}/bin/pip" install --upgrade pip setuptools wheel >/dev/null
 "${VENV_DIR}/bin/pip" install --upgrade "${REPO_DIR}"
 ok "RepoFlux installed into ${VENV_DIR}"
+
+if [[ "${SKIP_WEB}" -eq 0 ]]; then
+    if [[ "${INSTALL_WEB}" -eq 0 && "${NON_INTERACTIVE}" -eq 0 ]]; then
+        if ask_yes_no "Install optional Web Dashboard dependencies (FastAPI, Uvicorn, Pydantic, Jinja2)?" "n"; then
+            INSTALL_WEB=1
+        fi
+    fi
+    if [[ "${INSTALL_WEB}" -eq 1 ]]; then
+        info "Installing optional web dashboard extra (repoflux[web])..."
+        if "${VENV_DIR}/bin/pip" install --upgrade "${REPO_DIR}[web]"; then
+            ok "Web dashboard dependencies installed."
+        else
+            warn "Could not install repoflux[web] automatically."
+            if [[ "${IS_TERMUX}" -eq 1 ]]; then
+                warn "On Android Termux, pydantic-core has no official termux-packages package and requires a Rust toolchain (pkg install rust) or a compatible TUR PyPI wheel index. See docs/WEB_DASHBOARD.md."
+            fi
+            warn "Core RepoFlux CLI remains installed and usable without the web dashboard."
+        fi
+    fi
+fi
 
 # 8. Install version-aware CLI wrapper on PATH
 if [[ "${IS_TERMUX}" -eq 1 && -n "${PREFIX:-}" ]]; then
@@ -326,4 +353,5 @@ ok "RepoFlux installation complete!"
 echo "  Run: repoflux setup"
 echo "  Run: repoflux doctor"
 echo "  Run: repoflux start"
+echo "  Run: repoflux web start   (optional; requires repoflux[web], binds http://127.0.0.1:8080)"
 echo "  Optional (encrypted credential backups): pkg install python-cryptography (Termux) or pip install 'repoflux[security]'"

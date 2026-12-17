@@ -82,3 +82,9 @@ Then tag a release matching `VERSION` (e.g. `git tag -s v1.1.0 -m "RepoFlux v1.1
 - Run `repoflux update` (or `repoflux update --channel beta` for pre-releases). `updates.automatic_install` remains `false`.
 - On first launch after upgrading, RepoFlux creates a verified online SQLite backup (`pre-migration-v2-to-v3-*.db`) and migrates to schema v3 and `config_version: 3`.
 - All previously delivered repository IDs are preserved with `pipeline_stage = fully_delivered` so they are **never** re-sent. Existing flat `repositories/<owner>_<repo>_<id>/` folders remain readable alongside new date-wise folders, and existing credentials, pending deliveries, screenshots, and ZIP packages are preserved.
+
+## Upgrading from v1.2.0 to v1.3.0
+
+1. Update the RepoFlux package (or run `repoflux update` if a signed release is configured).
+2. On first invocation, RepoFlux creates an automatic pre-migration SQLite backup (when `database.backup_before_migration: true`), applies migration 4 (`web_*` tables), and upgrades `config.yaml` from `config_version: 3` to `4` while keeping all existing repositories, duplicate history, settings, and `.env` credentials intact.
+3. Optionally install `pip install 'repoflux[web]'` and run `repoflux web start` (or `repoflux web password-reset` to set the admin password from the terminal).

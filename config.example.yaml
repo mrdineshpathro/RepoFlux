@@ -1,9 +1,9 @@
-# RepoFlux v1.2.0 — Full Repository Capture & Smart Folder Delivery
+# RepoFlux v1.3.0 — Professional Web Dashboard & Centralized Control
 # Example runtime configuration (copy to ~/.local/share/repoflux/config/config.yaml).
 # Keep private tokens and chat IDs in ~/.local/share/repoflux/config/.env (NOT here).
-# Existing v1.0.0/v1.1.0 config files are migrated automatically without losing user settings.
+# Existing v1.0.0/v1.1.0/v1.2.0 config files are migrated automatically without losing user settings.
 
-config_version: 3
+config_version: 4
 application:
   name: RepoFlux
   timezone: Asia/Kolkata
@@ -47,6 +47,7 @@ discovery:
   partition_large_queries: true
   partition_threshold: 500
   languages: []
+  keywords: []
   topics: []
   excluded_topics: []
   excluded_owners: []
@@ -276,3 +277,38 @@ logging:
   max_bytes: 5242880
   backup_count: 5
   json_format: false
+web:
+  enabled: true
+  host: 127.0.0.1
+  port: 8080
+  authentication_required: true
+  allow_remote_access: false
+  allowed_hosts: []
+  session_timeout_minutes: 60
+  theme: dark
+  live_updates: true
+  pwa_enabled: true
+  expose_docs: false
+  max_request_body_bytes: 2097152
+  preview_cache_mb: 128
+monitoring:
+  enabled: true
+  refresh_interval_seconds: 15
+  battery_monitoring: true
+  memory_monitoring: true
+  storage_monitoring: true
+analytics:
+  enabled: true
+  default_date_range: 7
+  export_enabled: true
+scheduler:
+  preferred_delivery_hours: []
+  active_days:
+  - mon
+  - tue
+  - wed
+  - thu
+  - fri
+  - sat
+  - sun
+  maintenance_windows: []

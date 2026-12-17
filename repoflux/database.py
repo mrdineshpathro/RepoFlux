@@ -2999,3 +2999,793 @@ class Database:
                     "SELECT COALESCE(SUM(size_bytes), 0) FROM upload_history WHERE outcome = 'delivered'"
                 ),
             }
+
+    # ------------------------------------------------------------------
+    # v1.3.0 — Web dashboard queries, analytics, auth, sessions & audit
+    # ------------------------------------------------------------------
+
+    def query_repositories(
+        self,
+        *,
+        query: str | None = None,
+        owner: str | None = None,
+        category: str | None = None,
+        language: str | None = None,
+        min_stars: int | None = None,
+        max_stars: int | None = None,
+        min_viral_score: float | None = None,
+        max_viral_score: float | None = None,
+        delivery_status: str | None = None,
+        screenshot_status: str | None = None,
+        package_status: str | None = None,
+        since_iso: str | None = None,
+        until_iso: str | None = None,
+        hidden_gems_only: bool = False,
+        favorites_only: bool = False,
+        watchlist_only: bool = False,
+        order_by: str = "discovered_at",
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return ``(items, total_count)`` for paginated repository library views."""
+        clauses: list[str] = ["1=1"]
+        params: list[Any] = []
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append("(r.full_name LIKE ? OR r.description LIKE ? OR r.topics_json LIKE ?)")
+            params.extend([like, like, like])
+        if owner and owner.strip():
+            clauses.append("LOWER(r.owner) = LOWER(?)")
+            params.append(owner.strip())
+        if category and category.strip():
+            clauses.append("(r.discovery_category = ? OR r.discovery_categories_json LIKE ?)")
+            params.extend([category.strip(), f'%"{category.strip()}"%'])
+        if language and language.strip():
+            clauses.append("LOWER(COALESCE(r.language, '')) = LOWER(?)")
+            params.append(language.strip())
+        if min_stars is not None:
+            clauses.append("r.stars >= ?")
+            params.append(int(min_stars))
+        if max_stars is not None:
+            clauses.append("r.stars <= ?")
+            params.append(int(max_stars))
+        if min_viral_score is not None:
+            clauses.append("COALESCE(r.viral_score, 0) >= ?")
+            params.append(float(min_viral_score))
+        if max_viral_score is not None:
+            clauses.append("COALESCE(r.viral_score, 0) <= ?")
+            params.append(float(max_viral_score))
+        if delivery_status and delivery_status.strip():
+            clauses.append("r.delivery_status = ?")
+            params.append(delivery_status.strip())
+        if screenshot_status and screenshot_status.strip():
+            clauses.append("r.screenshot_status = ?")
+            params.append(screenshot_status.strip())
+        if package_status and package_status.strip():
+            ps = package_status.strip().lower()
+            if ps == "missing":
+                clauses.append(
+                    "NOT EXISTS (SELECT 1 FROM repository_packages p WHERE p.github_id = r.github_id)"
+                )
+            elif ps == "verified":
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM repository_packages p WHERE p.github_id = r.github_id AND p.verified = 1)"
+                )
+            else:
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM repository_packages p WHERE p.github_id = r.github_id AND p.status = ?)"
+                )
+                params.append(ps)
+        if since_iso:
+            clauses.append("r.discovered_at >= ?")
+            params.append(since_iso)
+        if until_iso:
+            clauses.append("r.discovered_at <= ?")
+            params.append(until_iso)
+        if hidden_gems_only:
+            clauses.append("r.is_hidden_gem = 1")
+        if favorites_only:
+            clauses.append("f.github_id IS NOT NULL")
+        if watchlist_only:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM watchlist_events we WHERE we.github_id = r.github_id)"
+            )
+
+        order_map = {
+            "discovered_at": "r.discovered_at DESC, r.id DESC",
+            "stars": "r.stars DESC, r.id DESC",
+            "velocity": "COALESCE(r.stars_per_day_measured, -1) DESC, COALESCE(r.viral_score, 0) DESC",
+            "viral_score": "COALESCE(r.viral_score, 0) DESC, r.stars DESC",
+            "ranking_score": "COALESCE(r.ranking_score, 0) DESC, r.stars DESC",
+            "repo_created_at": "COALESCE(r.repo_created_at, '') DESC, r.id DESC",
+            "repo_updated_at": "COALESCE(r.repo_updated_at, r.repo_pushed_at, '') DESC, r.id DESC",
+            "delivered_at": "COALESCE(r.delivered_at, '') DESC, r.id DESC",
+        }
+        order_sql = order_map.get(order_by, "r.discovered_at DESC, r.id DESC")
+        where_sql = " AND ".join(clauses)
+        safe_page = max(1, int(page))
+        safe_size = max(1, min(200, int(page_size)))
+        offset = (safe_page - 1) * safe_size
+
+        with self.readonly() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) FROM repositories r LEFT JOIN favorites f ON f.github_id = r.github_id WHERE {where_sql}",  # noqa: S608  # nosec B608
+                params,
+            ).fetchone()
+            total = int(total_row[0]) if total_row else 0
+            rows = conn.execute(
+                f"""
+                SELECT r.*,
+                       CASE WHEN f.github_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
+                       (SELECT p.status FROM repository_packages p
+                        WHERE p.github_id = r.github_id ORDER BY p.id DESC LIMIT 1) AS package_status,
+                       (SELECT p.verified FROM repository_packages p
+                        WHERE p.github_id = r.github_id ORDER BY p.id DESC LIMIT 1) AS package_verified,
+                       (SELECT p.part_count FROM repository_packages p
+                        WHERE p.github_id = r.github_id ORDER BY p.id DESC LIMIT 1) AS package_parts
+                FROM repositories r
+                LEFT JOIN favorites f ON f.github_id = r.github_id
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                LIMIT ? OFFSET ?
+                """,  # noqa: S608  # nosec B608
+                [*params, safe_size, offset],
+            ).fetchall()
+            return [dict(r) for r in rows], total
+
+    def list_distinct_languages(self) -> list[str]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT language FROM repositories WHERE language IS NOT NULL AND TRIM(language) != '' ORDER BY LOWER(language) ASC"
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def list_rejections(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rejected_repositories ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_discovery_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM discovery_runs ORDER BY id DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_scan_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_delivery_history(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery_history ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_upload_history(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upload_history ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_task(self, task_id: int) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                """
+                SELECT t.*, r.full_name, r.url, r.delivery_status, r.screenshot_status, r.pipeline_stage
+                FROM task_queue t
+                LEFT JOIN repositories r ON r.github_id = t.github_id
+                WHERE t.id = ?
+                """,
+                (int(task_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_queue_enriched(
+        self,
+        *,
+        task_type: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if task_type:
+            clauses.append("t.task_type = ?")
+            params.append(task_type)
+        if status:
+            clauses.append("t.status = ?")
+            params.append(status)
+        params.append(max(1, min(500, int(limit))))
+        with self.readonly() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT t.*, r.full_name, r.url, r.stars, r.delivery_status,
+                       r.screenshot_status, r.pipeline_stage
+                FROM task_queue t
+                LEFT JOIN repositories r ON r.github_id = t.github_id
+                WHERE {" AND ".join(clauses)}
+                ORDER BY CASE t.status
+                    WHEN 'in_progress' THEN 0
+                    WHEN 'pending' THEN 1
+                    WHEN 'retry_scheduled' THEN 2
+                    WHEN 'uncertain' THEN 3
+                    WHEN 'failed' THEN 4
+                    ELSE 5
+                END, COALESCE(t.priority, 0) DESC, t.id ASC
+                LIMIT ?
+                """,  # noqa: S608  # nosec B608
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def cancel_task(self, task_id: int) -> bool:
+        """Cancel a pending/retry-scheduled task (never alters delivered or uncertain rows)."""
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM task_queue WHERE id = ? AND status IN ('pending', 'retry_scheduled')",
+                (int(task_id),),
+            )
+            return int(cur.rowcount) > 0
+
+    def update_task_priority(self, task_id: int, priority: int) -> bool:
+        """Update priority of a queued task."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE task_queue SET priority = ?, updated_at = ? WHERE id = ?",
+                (max(-100, min(1000, int(priority))), now, int(task_id)),
+            )
+            return int(cur.rowcount) > 0
+
+    def get_overview_counts(self) -> dict[str, Any]:
+        """Return real observed overview counts from SQLite."""
+        now = utc_now()
+        today_iso = (
+            now.replace(hour=0, minute=0, second=0, microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        week_iso = (now - timedelta(days=7)).isoformat().replace("+00:00", "Z")
+        base = self.get_stats()
+        cap_pkg = self.get_capture_and_package_stats()
+        with self.readonly() as conn:
+
+            def _cnt(sql: str, params: tuple[Any, ...] = ()) -> int:
+                row = conn.execute(sql, params).fetchone()
+                return int(row[0]) if row and row[0] is not None else 0
+
+            discovered_today = _cnt(
+                "SELECT COUNT(*) FROM repositories WHERE discovered_at >= ?", (today_iso,)
+            )
+            discovered_week = _cnt(
+                "SELECT COUNT(*) FROM repositories WHERE discovered_at >= ?", (week_iso,)
+            )
+            duplicates_prevented = _cnt(
+                "SELECT COALESCE(SUM(duplicate_count), 0) FROM discovery_runs"
+            ) + _cnt("SELECT COALESCE(SUM(duplicate_count), 0) FROM scan_runs")
+            if duplicates_prevented == 0:
+                raw_dup = self.get_state("duplicates_prevented", "0")
+                duplicates_prevented = int(raw_dup) if str(raw_dup).isdigit() else 0
+            pending_captures = _cnt(
+                "SELECT COUNT(*) FROM task_queue WHERE task_type = 'screenshot' AND status IN ('pending', 'in_progress')"
+            )
+            pending_uploads = _cnt(
+                "SELECT COUNT(*) FROM task_queue WHERE task_type = 'delivery' AND status IN ('pending', 'in_progress')"
+            )
+            uncertain_deliveries = _cnt(
+                "SELECT COUNT(*) FROM repositories WHERE delivery_status = 'uncertain'"
+            )
+            failed_ops = _cnt("SELECT COUNT(*) FROM task_queue WHERE status = 'failed'") + _cnt(
+                "SELECT COUNT(*) FROM repositories WHERE delivery_status = 'failed'"
+            )
+            total_screenshots = max(
+                int(cap_pkg.get("segments_total", 0)),
+                _cnt("SELECT COALESCE(SUM(screenshot_count), 0) FROM repositories"),
+                _cnt("SELECT COUNT(*) FROM screenshot_history WHERE status = 'captured'"),
+            )
+            active_task = conn.execute(
+                """
+                SELECT r.full_name, t.task_type, t.status, r.pipeline_stage
+                FROM task_queue t JOIN repositories r ON r.github_id = t.github_id
+                WHERE t.status = 'in_progress' ORDER BY t.locked_at DESC LIMIT 1
+                """
+            ).fetchone()
+            favorites_count = _cnt("SELECT COUNT(*) FROM favorites")
+            watchlist_count = _cnt("SELECT COUNT(*) FROM watchlists WHERE enabled = 1")
+            hidden_gems_count = _cnt("SELECT COUNT(*) FROM repositories WHERE is_hidden_gem = 1")
+        return {
+            **base,
+            **cap_pkg,
+            "total_repositories": int(base.get("discovered_overall", 0)),
+            "delivered": int(base.get("messages_delivered", 0)),
+            "discovered_today": discovered_today,
+            "discovered_week": discovered_week,
+            "duplicates_prevented": duplicates_prevented,
+            "total_screenshots": total_screenshots,
+            "total_packages": int(cap_pkg.get("packages_total", 0)),
+            "pending_captures": pending_captures,
+            "pending_uploads": pending_uploads,
+            "uncertain_deliveries": uncertain_deliveries,
+            "failed_operations": failed_ops,
+            "favorites_count": favorites_count,
+            "watchlist_count": watchlist_count,
+            "hidden_gems_count": hidden_gems_count,
+            "current_repository": dict(active_task) if active_task else None,
+        }
+
+    def get_analytics_summary(self, since_iso: str, until_iso: str) -> dict[str, Any]:
+        """Compute analytics time series strictly from stored database rows (no fabrication)."""
+        with self.readonly() as conn:
+            daily_disc = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(discovered_at, 1, 10) AS d, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY d ORDER BY d ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            weekly_disc = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT STRFTIME('%Y-W%W', discovered_at) AS w, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY w ORDER BY w ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            monthly_disc = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(discovered_at, 1, 7) AS m, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY m ORDER BY m ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            categories = [
+                {"label": r[0] or "uncategorized", "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT discovery_category, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY discovery_category ORDER BY COUNT(*) DESC LIMIT 12
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            languages = [
+                {"label": r[0] or "Unknown", "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT language, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY language ORDER BY COUNT(*) DESC LIMIT 12
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            deliveries = [
+                {"label": r[0], "delivered": int(r[1]), "failed": int(r[2]), "uncertain": int(r[3])}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(recorded_at, 1, 10) AS d,
+                           SUM(CASE WHEN outcome = 'delivered' THEN 1 ELSE 0 END),
+                           SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END),
+                           SUM(CASE WHEN outcome = 'uncertain' THEN 1 ELSE 0 END)
+                    FROM delivery_history
+                    WHERE recorded_at >= ? AND recorded_at <= ?
+                    GROUP BY d ORDER BY d ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            screenshots = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*)
+                    FROM screenshot_segments
+                    WHERE created_at >= ? AND created_at <= ?
+                    GROUP BY d ORDER BY d ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            if not screenshots:
+                screenshots = [
+                    {"label": r[0], "value": int(r[1])}
+                    for r in conn.execute(
+                        """
+                        SELECT SUBSTR(captured_at, 1, 10) AS d, COUNT(*)
+                        FROM screenshot_history
+                        WHERE captured_at >= ? AND captured_at <= ? AND status = 'captured'
+                        GROUP BY d ORDER BY d ASC
+                        """,
+                        (since_iso, until_iso),
+                    ).fetchall()
+                    if r[0]
+                ]
+            growth = [
+                {"label": r[0], "stars": int(r[1] or 0), "forks": int(r[2] or 0)}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(observed_at, 1, 10) AS d,
+                           SUM(stars), SUM(forks)
+                    FROM repository_observations
+                    WHERE observed_at >= ? AND observed_at <= ?
+                    GROUP BY d ORDER BY d ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            viral_bins = [
+                {"label": label, "value": int(cnt)}
+                for label, cnt in conn.execute(
+                    """
+                    SELECT CASE
+                        WHEN viral_score >= 90 THEN '90-100'
+                        WHEN viral_score >= 75 THEN '75-89'
+                        WHEN viral_score >= 50 THEN '50-74'
+                        WHEN viral_score >= 25 THEN '25-49'
+                        ELSE '0-24'
+                    END AS bucket, COUNT(*)
+                    FROM repositories
+                    WHERE viral_score IS NOT NULL AND discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY bucket
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            storage_growth = [
+                {"label": r[0], "bytes": int(r[1] or 0)}
+                for r in conn.execute(
+                    """
+                    SELECT SUBSTR(created_at, 1, 10) AS d, SUM(total_size_bytes)
+                    FROM repository_packages
+                    WHERE created_at >= ? AND created_at <= ?
+                    GROUP BY d ORDER BY d ASC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            disc_tot = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) FROM discovery_runs WHERE started_at >= ? AND started_at <= ?",
+                (since_iso, until_iso),
+            ).fetchone()
+            cap_tot = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), AVG(CASE WHEN finished_at IS NOT NULL THEN (JULIANDAY(finished_at) - JULIANDAY(started_at)) * 86400.0 END) FROM capture_jobs WHERE started_at >= ? AND started_at <= ?",
+                (since_iso, until_iso),
+            ).fetchone()
+            del_tot = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN outcome = 'delivered' THEN 1 ELSE 0 END) FROM delivery_history WHERE recorded_at >= ? AND recorded_at <= ?",
+                (since_iso, until_iso),
+            ).fetchone()
+            star_dist = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT CASE
+                        WHEN stars >= 10000 THEN '10k+'
+                        WHEN stars >= 1000 THEN '1k-9.9k'
+                        WHEN stars >= 100 THEN '100-999'
+                        WHEN stars >= 25 THEN '25-99'
+                        ELSE '0-24'
+                    END AS bucket, COUNT(*)
+                    FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY bucket
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            top_owners = [
+                {"label": r[0], "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT owner, COUNT(*) AS c FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY owner ORDER BY c DESC LIMIT 10
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+                if r[0]
+            ]
+            pipeline_stages = [
+                {"label": r[0] or "discovered", "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT pipeline_stage, COUNT(*) FROM repositories
+                    WHERE discovered_at >= ? AND discovered_at <= ?
+                    GROUP BY pipeline_stage ORDER BY COUNT(*) DESC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            capture_modes = [
+                {"label": r[0] or "combined", "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT capture_mode, COUNT(*) FROM capture_jobs
+                    WHERE started_at >= ? AND started_at <= ?
+                    GROUP BY capture_mode ORDER BY COUNT(*) DESC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+            delivery_outcomes = [
+                {"label": r[0] or "unknown", "value": int(r[1])}
+                for r in conn.execute(
+                    """
+                    SELECT outcome, COUNT(*) FROM delivery_history
+                    WHERE recorded_at >= ? AND recorded_at <= ?
+                    GROUP BY outcome ORDER BY COUNT(*) DESC
+                    """,
+                    (since_iso, until_iso),
+                ).fetchall()
+            ]
+
+            def _rate(ok: Any, total: Any) -> float | None:
+                t = int(total or 0)
+                return round((int(ok or 0) / t) * 100.0, 1) if t > 0 else None
+
+            return {
+                "since": since_iso,
+                "until": until_iso,
+                "daily_discoveries": daily_disc,
+                "weekly_discoveries": weekly_disc,
+                "monthly_discoveries": monthly_disc,
+                "categories": categories,
+                "languages": languages,
+                "deliveries": deliveries,
+                "screenshots": screenshots,
+                "observed_growth": growth,
+                "viral_score_distribution": viral_bins,
+                "storage_growth": storage_growth,
+                "star_distribution": star_dist,
+                "top_owners": top_owners,
+                "pipeline_stages": pipeline_stages,
+                "capture_modes": capture_modes,
+                "delivery_outcomes": delivery_outcomes,
+                "rates": {
+                    "discovery_success_rate": _rate(disc_tot[1], disc_tot[0]) if disc_tot else None,
+                    "capture_success_rate": _rate(cap_tot[1], cap_tot[0]) if cap_tot else None,
+                    "delivery_success_rate": _rate(del_tot[1], del_tot[0]) if del_tot else None,
+                    "avg_capture_duration_seconds": (
+                        round(float(cap_tot[2]), 2) if cap_tot and cap_tot[2] is not None else None
+                    ),
+                },
+            }
+
+    # --- Web authentication, sessions & audit ---
+
+    def has_any_web_user(self) -> bool:
+        with self.readonly() as conn:
+            row = conn.execute("SELECT 1 FROM web_users LIMIT 1").fetchone()
+            return row is not None
+
+    def get_web_user(self, username: str) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT * FROM web_users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+                (username.strip(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_web_user_by_id(self, user_id: int) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT * FROM web_users WHERE id = ? LIMIT 1", (int(user_id),)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_or_update_web_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        clean_user = username.strip()
+        with self.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id FROM web_users WHERE LOWER(username) = LOWER(?)", (clean_user,)
+            ).fetchone()
+            if existing is None:
+                cur = conn.execute(
+                    """
+                    INSERT INTO web_users (username, password_hash, role, failed_attempts, locked_until, created_at, updated_at)
+                    VALUES (?, ?, 'admin', 0, NULL, ?, ?)
+                    """,
+                    (clean_user, password_hash, now, now),
+                )
+                uid = int(cur.lastrowid or 0)
+            else:
+                uid = int(existing[0])
+                conn.execute(
+                    """
+                    UPDATE web_users
+                    SET password_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (password_hash, now, uid),
+                )
+            row = conn.execute("SELECT * FROM web_users WHERE id = ?", (uid,)).fetchone()
+            return dict(row)  # type: ignore[arg-type]
+
+    def record_web_login_result(
+        self,
+        *,
+        ip_address: str,
+        username: str,
+        succeeded: bool,
+        user_id: int | None = None,
+        failed_attempts: int = 0,
+        locked_until: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO web_login_attempts (ip_address, username, succeeded, attempted_at) VALUES (?, ?, ?, ?)",
+                (ip_address[:128], username[:64], 1 if succeeded else 0, now),
+            )
+            if user_id is not None:
+                if succeeded:
+                    conn.execute(
+                        "UPDATE web_users SET failed_attempts = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?",
+                        (now, now, int(user_id)),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE web_users SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?",
+                        (int(failed_attempts), locked_until, now, int(user_id)),
+                    )
+
+    def count_recent_failed_logins(self, ip_address: str, since_iso: str) -> int:
+        with self.readonly() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM web_login_attempts WHERE ip_address = ? AND succeeded = 0 AND attempted_at >= ?",
+                (ip_address[:128], since_iso),
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+    def create_web_session(
+        self,
+        *,
+        token_hash: str,
+        user_id: int,
+        csrf_token: str,
+        expires_at: str,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO web_sessions (token_hash, user_id, csrf_token, created_at, expires_at, last_seen_at, ip_address, user_agent, revoked)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                """,
+                (
+                    token_hash,
+                    int(user_id),
+                    csrf_token,
+                    now,
+                    expires_at,
+                    now,
+                    (ip_address or "")[:128],
+                    (user_agent or "")[:256],
+                ),
+            )
+
+    def get_web_session_by_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with self.readonly() as conn:
+            row = conn.execute(
+                """
+                SELECT s.*, u.username, u.role
+                FROM web_sessions s
+                JOIN web_users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.revoked = 0
+                LIMIT 1
+                """,
+                (token_hash,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def touch_web_session(self, token_hash: str, *, new_expires_at: str | None = None) -> None:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            if new_expires_at:
+                conn.execute(
+                    "UPDATE web_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?",
+                    (now, new_expires_at, token_hash),
+                )
+            else:
+                conn.execute(
+                    "UPDATE web_sessions SET last_seen_at = ? WHERE token_hash = ?",
+                    (now, token_hash),
+                )
+
+    def revoke_web_session(self, token_hash: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("UPDATE web_sessions SET revoked = 1 WHERE token_hash = ?", (token_hash,))
+
+    def revoke_all_web_sessions(self, user_id: int | None = None) -> int:
+        with self.transaction() as conn:
+            if user_id is not None:
+                cur = conn.execute(
+                    "UPDATE web_sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0",
+                    (int(user_id),),
+                )
+            else:
+                cur = conn.execute("UPDATE web_sessions SET revoked = 1 WHERE revoked = 0")
+            return int(cur.rowcount)
+
+    def prune_expired_web_sessions(self) -> int:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM web_sessions WHERE revoked = 1 OR expires_at <= ?", (now,)
+            )
+            return int(cur.rowcount)
+
+    def record_web_audit(
+        self,
+        *,
+        action: str,
+        username: str | None = None,
+        target: str | None = None,
+        ip_address: str | None = None,
+        outcome: str = "ok",
+        detail: str | None = None,
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO web_audit_log (username, action, target, ip_address, outcome, detail, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (username or "")[:64] or None,
+                    action[:100],
+                    (target or "")[:256] or None,
+                    (ip_address or "")[:128] or None,
+                    outcome[:32],
+                    (detail or "")[:1000] or None,
+                    utc_now_iso(),
+                ),
+            )
+
+    def list_web_audit(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.readonly() as conn:
+            rows = conn.execute(
+                "SELECT * FROM web_audit_log ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+            return [dict(r) for r in rows]
