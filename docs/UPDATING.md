@@ -74,3 +74,11 @@ Then tag a release matching `VERSION` (e.g. `git tag -s v1.1.0 -m "RepoFlux v1.1
 - Every update check/apply/rollback is recorded in the SQLite `update_history` table (`repoflux update-history`).
 - Release downloads use the configured active GitHub token profile (`github.active_profile`) when present.
 - Defaults remain `updates.automatic_check: true` and `updates.automatic_install: false`.
+
+---
+
+## Upgrading from v1.1.0 to v1.2.0
+
+- Run `repoflux update` (or `repoflux update --channel beta` for pre-releases). `updates.automatic_install` remains `false`.
+- On first launch after upgrading, RepoFlux creates a verified online SQLite backup (`pre-migration-v2-to-v3-*.db`) and migrates to schema v3 and `config_version: 3`.
+- All previously delivered repository IDs are preserved with `pipeline_stage = fully_delivered` so they are **never** re-sent. Existing flat `repositories/<owner>_<repo>_<id>/` folders remain readable alongside new date-wise folders, and existing credentials, pending deliveries, screenshots, and ZIP packages are preserved.

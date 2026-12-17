@@ -4,4 +4,6 @@ rich>=13.7.0,<15.0.0
 tzdata>=2024.1
 # Optional: authenticated encryption for backups containing .env credentials
 # Install via `pip install 'repoflux[security]'` or `pkg install python-cryptography` (Termux)
+# Optional: C-accelerated PNG stitching, slicing, and lossless optimization (pure-Python fallback built in)
+# Install via `pip install 'repoflux[image]'`, `pkg install python-pillow` (Termux), or `apt install python3-pil`
 

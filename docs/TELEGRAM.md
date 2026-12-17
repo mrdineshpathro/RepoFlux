@@ -83,3 +83,27 @@ repoflux config set telegram.remote_commands true
 ### Optional Inline Action Buttons (v1.1.0)
 
 Repository delivery messages continue to contain **only** the genuine `1080 × 1920` PNG screenshot and the original clickable GitHub repository URL. When `telegram.inline_buttons.enabled` is set to `true` in `config.yaml`, RepoFlux attaches configurable inline keyboard buttons (Open Repository, Save to Favorites, Add to Watchlist, Block Repository, Pause Discovery, View Status). Every callback query is verified against the authorized chat/user IDs and deduplicated via SQLite (`telegram_processed_callbacks`) alongside persistent update offsets.
+
+---
+
+## Smart Folder Delivery V3 (v1.2.0)
+
+In default `folder` mode, each repository is delivered independently with **zero generated captions, hashtags, or metadata**:
+1. **Message 1:** Canonical GitHub repository URL only (`https://github.com/<owner>/<repo>`).
+2. **Message 2+:** Verified `<owner>_<repo>_<github_id>.zip` (or `_part_001.zip`, `_part_002.zip`, ... when split) uploaded as an uncompressed Telegram document, replying to Message 1 when `telegram.reply_archive_to_link` is enabled.
+3. **Optional Message 3 (off by default):** 9:16 screenshot media group (2–10 items) when `telegram.send_preview_media: true`.
+
+Available `telegram.delivery_mode` values: `folder` (default), `screenshots`, `full`, `complete`, `preview`.
+
+Per-component Telegram message IDs are persisted in `delivery_components`. If an upload fails after Message 1 succeeds, retries send **only** the remaining unsent archive/media parts (replying to the original Message 1) and never duplicate confirmed messages. Ambiguous post-send failures are marked `delivery_uncertain` and held for manual review.
+
+### New Authorized Commands in v1.2.0 (26 total)
+
+| Command | Description |
+| --- | --- |
+| `/capturemode [mode]` | View or switch FluxCapture V3 mode (`full`, `vertical`, `combined`, `readme`, `extended`) |
+| `/deliverymode [mode]` | View or switch Telegram V3 delivery mode (`folder`, `screenshots`, `full`, `complete`, `preview`) |
+| `/screenshots` | View screenshot counts on disk and recent capture jobs |
+| `/packages` | View recent verified repository ZIP packages |
+| `/failed` | List failed or uncertain capture/delivery items |
+| `/retry <github_id\|all>` | Requeue failed items for retry (uncertain items require local review) |

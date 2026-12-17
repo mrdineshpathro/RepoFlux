@@ -458,8 +458,10 @@ def collect_status_snapshot(
             "telegram_remote_commands": bool(config.telegram.get("remote_commands", False)),
             "telegram_health_alerts": bool(config.telegram.get("health_alerts", False)),
             "telegram_daily_reports": bool(config.telegram.get("daily_reports", False)),
+            "delivery_mode": str(config.telegram.get("delivery_mode", "folder")),
             "browser": browser_status,
             "screenshot_preset": str(config.screenshot.get("preset", "default")),
+            "capture_mode": str(config.screenshot.get("capture_mode", "combined")),
             "rate_limits": rate_limits,
         },
         "categories": {
@@ -497,6 +499,18 @@ def collect_status_snapshot(
             "next_scan_at": db.get_state("next_scan_at"),
         },
         "storage": storage,
+        "capture_pipeline": (
+            db.get_capture_and_package_stats()
+            if hasattr(db, "get_capture_and_package_stats")
+            else {}
+        ),
+        "packaging": {
+            "enabled": bool(config.packaging.get("enabled", True)),
+            "format": str(config.packaging.get("format", "zip")),
+            "max_archive_mb": int(config.packaging.get("max_archive_mb", 48)),
+            "split_oversized": bool(config.packaging.get("split_oversized", True)),
+            "recent": db.list_packages(limit=10) if hasattr(db, "list_packages") else [],
+        },
         "update": {
             "channel": config.updates.get("channel", "stable"),
             "available": bool(update_info.get("update_available", False)),

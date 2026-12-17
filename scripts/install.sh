@@ -231,12 +231,13 @@ mkdir -p \
     "${REPOFLUX_HOME}/config/trusted-keys" \
     "${REPOFLUX_HOME}/data" \
     "${REPOFLUX_HOME}/repositories" \
+    "${REPOFLUX_HOME}/packages" \
     "${REPOFLUX_HOME}/logs" \
     "${REPOFLUX_HOME}/backups" \
     "${REPOFLUX_HOME}/tmp" \
     "${REPOFLUX_HOME}/run" \
     "${REPOFLUX_HOME}/releases"
-chmod 700 "${REPOFLUX_HOME}" "${REPOFLUX_HOME}/config" "${REPOFLUX_HOME}/data" "${REPOFLUX_HOME}/backups" 2>/dev/null || true
+chmod 700 "${REPOFLUX_HOME}" "${REPOFLUX_HOME}/config" "${REPOFLUX_HOME}/data" "${REPOFLUX_HOME}/repositories" "${REPOFLUX_HOME}/packages" "${REPOFLUX_HOME}/backups" 2>/dev/null || true
 
 if [[ ! -f "${REPOFLUX_HOME}/config/config.yaml" && -f "${REPO_DIR}/config.example.yaml" ]]; then
     cp "${REPO_DIR}/config.example.yaml" "${REPOFLUX_HOME}/config/config.yaml"

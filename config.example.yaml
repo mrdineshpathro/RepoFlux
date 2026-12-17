@@ -1,9 +1,9 @@
-# RepoFlux v1.1.0 — Advanced Discovery & Automation Edition
+# RepoFlux v1.2.0 — Full Repository Capture & Smart Folder Delivery
 # Example runtime configuration (copy to ~/.local/share/repoflux/config/config.yaml).
 # Keep private tokens and chat IDs in ~/.local/share/repoflux/config/.env (NOT here).
-# Existing v1.0.0 config files are migrated automatically without losing user settings.
+# Existing v1.0.0/v1.1.0 config files are migrated automatically without losing user settings.
 
-config_version: 2
+config_version: 3
 application:
   name: RepoFlux
   timezone: Asia/Kolkata
@@ -131,6 +131,7 @@ watchlist:
   max_events_per_scan: 25
 screenshot:
   enabled: true
+  capture_mode: combined
   width: 1080
   height: 1920
   device_scale_factor: 2
@@ -138,6 +139,27 @@ screenshot:
   theme: dark
   preset: default
   page_zoom: 1.0
+  full_page: true
+  auto_scroll: true
+  scroll_step_pixels: 0
+  scroll_delay_ms: 500
+  wait_for_images: true
+  image_wait_timeout_ms: 5000
+  stabilize_wait_ms: 400
+  overlap_pixels: 120
+  smart_boundary_adjustment: true
+  hide_sticky_elements: true
+  max_page_height: 60000
+  max_single_png_height: 16000
+  max_stitch_pixels: 65000000
+  max_capture_duration_seconds: 180
+  max_screenshots: 80
+  validate_images: true
+  lossless_optimization: true
+  duplicate_similarity_threshold: 0.995
+  allow_incomplete_capture: false
+  extra_pages: []
+  extra_doc_paths: []
   dismiss_cookie_banner: true
   reuse_browser: true
   max_captures_per_browser: 15
@@ -150,14 +172,36 @@ screenshot:
   no_sandbox: auto
   max_retries: 2
   min_file_bytes: 5000
+packaging:
+  enabled: true
+  format: zip
+  separate_repository_folders: true
+  preserve_folder_structure: true
+  verify_archive: true
+  split_large_packages: true
+  compression_level: 6
+  store_png_uncompressed: true
+  max_archive_mb: 48
+  max_single_file_mb: 48
+  optimize_oversized_png: true
+  cleanup_temp_after_pack: true
 telegram:
   enabled: true
+  delivery_mode: folder
+  send_link_separately: true
+  send_zip_archive: true
+  send_individual_screenshots: false
+  send_full_page_separately: false
+  send_as_document: true
+  resume_failed_uploads: true
+  reply_to_link: true
+  max_upload_mb: 48
+  media_group_size: 10
   inline_buttons: false
   remote_commands: false
   health_alerts: false
   daily_reports: false
   daily_report_hour: 21
-  send_as_document: true
   bot_username: PostRepo_bot
   authorized_chat_ids: []
   authorized_user_ids: []
@@ -165,11 +209,14 @@ telegram:
   delivery_delay_seconds: 1.5
   timeout_seconds: 45
 performance:
+  browser_concurrency: 1
   battery_aware: true
   low_battery_percent: 25
   critical_battery_percent: 15
   wifi_only: false
+  wifi_only_upload: false
   charging_only: false
+  charging_only_capture: false
   max_memory_mb: 0
   max_concurrent_requests: 2
 github:
@@ -188,6 +235,8 @@ database:
   backup_before_migration: true
 storage:
   repositories_dir: null
+  packages_dir: null
+  date_wise_folders: true
   retention_days: 30
   automatic_cleanup: false
   max_screenshot_mb: 0

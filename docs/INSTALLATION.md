@@ -161,3 +161,14 @@ Run these checks manually on your target Android Termux ARM64 device before rely
    - Disable battery optimization ("Unrestricted") for both **Termux** and **Termux:Boot** in Android settings, and exempt Termux from aggressive OEM task killers (MIUI/HyperOS, OneUI, ColorOS, FunTouchOS).
    - Android 12+ may enforce the *Phantom Process Killer* on forked headless Chromium processes; enable *Disable child process restrictions* in Developer Options if Chromium is terminated unexpectedly during screenshots.
    - Keep `screenshot.reuse_browser` bounded (`max_captures_per_browser`) on devices with ≤4 GB RAM.
+
+---
+
+## v1.2.0 Additions (Optional Pillow & `packages/` Directory)
+
+- `scripts/install.sh` creates `<REPOFLUX_HOME>/packages/` with `0700` permissions alongside `repositories/`, `data/`, `config/`, `logs/`, `backups/`, and `tmp/`.
+- **Optional Pillow acceleration:** FluxCapture V3 works without Pillow using a pure-Python stdlib 8-bit PNG codec, or faster with Pillow installed:
+  - **Android Termux:** `pkg install python-pillow -y` (Chromium via `pkg install x11-repo -y && pkg install chromium -y`)
+  - **Kali / Debian Linux:** `pip install "repoflux[image]"` (or `pip install "repoflux[all]"` for `security` + `image`)
+- **Remote Chromium (optional):** Never assume desktop browser binaries run natively on Android. Use native Termux Chromium or explicitly configure `screenshot.remote_url` pointing to a Chromium CDP endpoint you control.
+- Verify browser readiness with `repoflux doctor --browser`.

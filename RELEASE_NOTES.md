@@ -1,45 +1,47 @@
-# RepoFlux v1.1.0 — Advanced Discovery & Automation Edition
+# RepoFlux v1.2.0 — Full Repository Capture & Smart Folder Delivery
 
 **Release date:** 2026-12-16  
-**Tag:** `v1.1.0`  
-**Tagline:** *Discover. Capture. Deliver. Repeat.*  
-**License:** MIT © Dinesh Pathro
+**Developer:** Dinesh Pathro ([GitHub](https://github.com/mrdineshpathro) · [Instagram](https://www.instagram.com/mr_dineshpatro) · [Buy Me a Coffee](https://buymeacoffee.com/mrdineshpathro))  
+**Repository:** https://github.com/mrdineshpathro/RepoFlux  
+**Tagline:** *Discover. Capture. Deliver. Repeat.*
 
-RepoFlux v1.1.0 is a backwards-compatible incremental upgrade from v1.0.0 targeting **Android Termux (ARM64)** and **Kali/Debian Linux**. It adds multi-window discovery, ViralScore ranking, historical star velocity tracking, hidden gems, unified quality filtering with blocklists/allowlists, watchlists, Screenshot V2 presets, Telegram V2 (20 commands + inline action buttons), an 11-state priority queue, adaptive scheduler modes, FluxGuard self-monitoring, 5-view terminal dashboards, search/favorites/history/CSV-JSON exports, optional AES-256-GCM encrypted backups, and named GitHub token profiles.
+> RepoFlux v1.2.0 is an incremental upgrade from v1.1.0. All existing discovery, ViralScore ranking, hidden gems, quality filtering, watchlists, favorites, blocklists, adaptive scheduling, duplicate prevention, FluxGuard, and secure update workflows are preserved.
 
-## Upgrade & Data Safety
-
-- Upgrading an existing v1.0.0 installation automatically migrates `config.yaml` (`config_version: 2`, preserving user values) and SQLite (`schema_version: 2`).
-- Before modifying the database, RepoFlux creates a verified pre-migration SQLite backup under `backups/`.
-- All previously delivered GitHub repository IDs remain permanently protected against duplicate delivery, and pending v1.0.0 screenshots/deliveries are preserved and backfilled.
-- Optional encrypted credential backups require `cryptography>=42.0.0` (`pip install -e ".[security]"` or `pkg install python-cryptography` in Termux). Ordinary backups exclude `.env` credentials by default.
-- Telegram repository deliveries remain strictly the genuine `1080 × 1920` (9:16) PNG screenshot and canonical GitHub repository URL.
+---
 
 ## Highlights
 
-- **Discovery V2:** 15 strategies + 9 v1.0.0 modes, windows `6h`/`12h`/`24h`/`48h`/`7d`/`30d`, star-range partitioning, and optional disabled-by-default `ai-tools` category.
-- **ViralScore & Velocity:** 0–100 weighted scoring with logarithmic anti-legacy-star normalization and measured 6h–30d star deltas (never fabricated when prior observations are absent).
-- **Hidden Gems & Quality Filter:** Detects promising smaller projects while filtering empty, archived, disabled, abandoned, unwanted-fork, tutorial-only, spam, misleading, undocumented, off-category, and mirror repos; merged SQLite/config blocklists & allowlists.
-- **Watchlists:** Separate tracking of developers, organizations, repositories, topics, and keywords with explicit opt-in repeat release alerts.
-- **Screenshot V2:** Presets `default`, `dark`, `light`, `repository-header`, `readme-focused`; zoom/positioning; cookie dismissal; font/header/README checks; optional browser reuse with crash recovery.
-- **Telegram V2:** 20 authorized commands (`/watchlist`, `/favorites`, `/blocklist`, `/report` added), optional inline buttons, persistent offsets and callback deduplication.
-- **Scheduler V2 & Queue:** `eco` (12h), `balanced` (6h), `active` (3h), `turbo` (1h), `custom` modes; daily delivery caps; battery/charging/Wi-Fi/RAM adaptation via `Termux:API` and `/proc/meminfo`; 11 explicit queue states with priority ordering.
-- **FluxGuard, Dashboard V2 & Exports:** Health inspection + confirmed safe fixes (`repoflux doctor --fix`), 5 dashboard views, `search`, `favorites`, `history`, and formula-safe, secret-redacted CSV/JSON exports.
-- **Tokens & Updater:** Named GitHub token profiles (`repoflux github status|test|token-update`, no automatic rotation), `.zip` + `.tar.gz` release archive extraction, and `repoflux update-history`.
+### 1. FluxCapture V3 (`repoflux/capture/`)
+- Isolated headless Chromium CDP sessions (`browser.py`) with dark/light theme emulation, private-network/redirect SSRF blocking, and optional remote Chromium when explicitly configured.
+- Intelligent auto-scroll (`auto_scroll.py`) that tracks dynamic height growth, triggers lazy `<img>` loading, waits for layout stabilization, returns to top, and enforces `max_page_height` / `max_capture_duration_seconds` without silently truncating long pages.
+- Native full-page capture with automatic fallback to ordered, disk-backed, checkpointed viewport tiles and memory-bounded vertical stitching (`full_page.py`, `stitch.py`). When a single PNG exceeds texture/pixel caps, ordered slices are retained and stream-sliced directly.
+- Five capture modes: `combined` (default), `full`, `vertical`, `readme`, and `extended` (opt-in extra public pages: `releases`, `contributors`, `license`, `wiki`, `docs`).
+- **FluxSlice** (`vertical_split.py`): sequential `1080×1920` (9:16) PNGs (`screenshot_001.png`, ...) with configurable overlap (120 px default), smart low-variance boundary adjustment, sticky/fixed header hiding, and neutral bottom padding on the final slice (never stretched).
+- **FluxQuality** (`image_validator.py`): PNG chunk integrity, dimensions, blank/black/white detection, SHA-256 + dHash duplicate-frame detection, sequence completeness, and DOM error/rate-limit/CAPTCHA/login checks. Invalid screenshots are never delivered.
+- Resumable capture checkpoints (`capture_resume.py`) with automatic recapture when URL, dimensions, theme, mode, or page content fingerprint changes.
+- Fast Pillow path (`pip install 'repoflux[image]'` or `pkg install python-pillow`) with an automatic pure-Python stdlib 8-bit PNG fallback (`_png.py`) protected against zlib decompression bombs.
 
-## Release Artifacts
+### 2. FluxPack (`repoflux/packaging/`)
+- Date-wise isolated repository folders (`<data_dir>/repositories/YYYY-MM-DD/<owner>_<repo>_<github_id>/`) containing `github_link.txt`, `full_repository.png`, and `screenshots/screenshot_NNN.png` (while preserving automatic lookup of legacy v1.0.0/v1.1.0 flat folders).
+- Per-repository verified ZIP archives under `<data_dir>/packages/` preserving the single top-level repository folder, SHA-256 checksums, atomic writes, anti-traversal (ZipSlip) checks, symlink rejection, and strict exclusion of `.env`, configs, SQLite databases, logs, and temp files. PNGs are stored uncompressed by default (`store_png_uncompressed: true`) to save Termux CPU/battery.
+- Pre-upload size checks with automatic splitting of oversized collections into independently valid `_part_001.zip`, `_part_002.zip`, ... archives. Oversized single PNGs attempt lossless optimization first and refuse to silently reduce quality or drop content.
 
-- `RepoFlux-v1.1.0.tar.gz` — Clean source tarball
-- `RepoFlux-v1.1.0.zip` — Clean source ZIP archive
-- `repoflux-1.1.0-py3-none-any.whl` — Python wheel
-- `repoflux-1.1.0.tar.gz` — Python source distribution (sdist)
-- `SHA256SUMS` — SHA-256 checksums for all artifacts
-- `RELEASE_NOTES.md` — These release notes
+### 3. Telegram Smart Folder Delivery V3 (`repoflux/delivery/`)
+- **Message 1:** Canonical GitHub repository URL only (no generated captions, hashtags, or metadata).
+- **Message 2+:** Verified ZIP archive part(s) sent as uncompressed Telegram documents, replying to Message 1 when supported.
+- **Optional Message 3 (off by default):** 9:16 screenshot media group (2–10 items per batch).
+- Five delivery modes: `folder` (default), `screenshots`, `full`, `complete`, and `preview`.
+- 18-stage pipeline tracking and per-component message-ID persistence: retries resume only remaining unsent components, never duplicating already-confirmed links or archive parts. Ambiguous post-send network errors are recorded as `delivery_uncertain` instead of blindly resending.
+- Six new authorized Telegram management commands (26 total): `/capturemode`, `/deliverymode`, `/screenshots`, `/packages`, `/failed`, `/retry` (plus updated `/storage`).
 
-Verify checksums before installing:
+### 4. CLI, Dashboard, Migrations & Termux Optimization
+- New CLI commands & flags: `capture` (local-only by default; requires `--send` and honors dedup unless `--resend`), `capture-mode`, `delivery-mode`, `screenshots [list|validate|retry]`, `packages [list|verify|rebuild]`, `queue resume|failed`, `doctor --browser`, `dashboard --capture|--packages`.
+- Automatic schema v2 → v3 migration with verified pre-migration online SQLite backup, 9 new tables, 7 new `repositories` columns, and automatic preservation of all previously delivered repository IDs (`pipeline_stage = 'fully_delivered'`). Config v2 → v3 migration preserves all user settings and carries `wifi_only` → `wifi_only_upload` and `charging_only` → `charging_only_capture`.
+- Termux-friendly defaults: concurrency 1, sequential capture/packaging/upload, `charging_only_capture`, `wifi_only_upload`, `min_free_ram_mb`, FluxGuard recovery of interrupted captures and orphaned `.zip.tmp.*` files.
 
-```bash
-sha256sum -c SHA256SUMS
-```
+---
 
-See [CHANGELOG.md](CHANGELOG.md) for the full technical changelog and [docs/CLI.md](docs/CLI.md) for the complete command reference.
+## Release Verification & Known Limitations
+
+- Verified in an isolated Debian 12 x86_64 sandbox (Python 3.11.2) using mocked GitHub/Telegram APIs, fake CDP browser sessions, both Pillow 13.0.0 and forced stdlib PNG fallback paths, real v1.1.0 → v1.2.0 SQLite/config migration, `ruff`, `bandit`, `pip-audit`, and `bash -n`.
+- **Not directly executed in this sandbox** (no local hardware/binaries/credentials available): live headless Chromium rendering against `github.com`, real Android Termux (`Termux:API` battery/Wi-Fi/Chromium), Kali Linux host install, live `@PostRepo_bot` uploads, and `REPOFLUX_SIGNING_KEY` detached signing.

@@ -95,3 +95,14 @@ Passphrases must be at least 8 characters.
 - `delivery_uncertain` means a network timeout or ambiguous response occurred after uploading to Telegram; RepoFlux never automatically resends it to avoid duplicates. Check Telegram manually, then run `repoflux queue resolve <github_id> --status delivered`, `--status retry`, or `--status skip`.
 - On Android 12+, if Chromium is killed silently during screenshots, disable battery optimization for Termux, lower `screenshot.max_captures_per_browser` (or disable `screenshot.reuse_browser`), and disable *child process restrictions* in Android Developer Options.
 - If `repoflux mode` or battery/RAM adaptation is not triggering in Termux, verify `Termux:API` is installed and `termux-battery-status` returns valid JSON.
+
+---
+
+## v1.2.0 Capture, Packaging & Delivery Troubleshooting
+
+- **No Chromium found:** Run `repoflux doctor --browser`. On Termux install `pkg install x11-repo -y && pkg install chromium -y`; on Kali/Debian install `sudo apt install -y chromium`; or configure `screenshot.remote_url` explicitly.
+- **Job marked `incomplete`:** The page exceeded `screenshot.max_page_height` (60000 px), `max_screenshots` (80), or `max_capture_duration_seconds` (180 s). RepoFlux never silently truncates pages; raise the limit intentionally or switch to `--readme`.
+- **Single full-page PNG unavailable:** When a stitched PNG would exceed `max_stitch_pixels` (65,000,000) or available RAM, RepoFlux keeps ordered slices and logs the reason. Switch to `--vertical` on low-RAM Android devices.
+- **Oversized single file error:** RepoFlux attempts lossless PNG optimization first and refuses to silently drop quality. Set `packaging.oversized_single_file_strategy: skip_with_warning` only if you explicitly want oversized files skipped, or lower viewport dimensions intentionally.
+- **Corrupt/interrupted ZIP or capture:** Run `repoflux packages verify`, `repoflux packages rebuild <id>`, or `repoflux health --fix` (FluxGuard cleans orphaned `.zip.tmp.*` files and resets stale in-progress jobs while preserving valid checkpoints).
+- **`delivery_uncertain`:** A post-send network interruption occurred after transmitting data to Telegram. Check the Telegram chat directly before running `repoflux queue resolve <github_id> --status delivered|retry|skip`.

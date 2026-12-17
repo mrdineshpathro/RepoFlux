@@ -5,6 +5,28 @@ All notable changes to **RepoFlux** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and RepoFlux
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-16 — Full Repository Capture & Smart Folder Delivery
+
+### Added
+
+- **FluxCapture V3 (`repoflux/capture/`)**: Isolated headless Chromium CDP sessions (`browser.py`), intelligent auto-scroll with lazy-image loading, stabilization, and endless-scroll guards (`auto_scroll.py`), native full-page capture with resumable disk-backed viewport tiles and memory-bounded vertical stitching (`full_page.py`, `stitch.py`), five capture modes (`combined`, `full`, `vertical`, `readme`, `extended` with opt-in `releases`/`contributors`/`license`/`wiki`/`docs`), and `diagnose_browser()` for `repoflux doctor --browser`.
+- **FluxSlice (`repoflux/capture/vertical_split.py`)**: Sequential `1080×1920` (9:16) PNG generation (`screenshot_001.png`, ...) with configurable overlap (120 px default), low-variance smart boundary adjustment, sticky/fixed element hiding, neutral theme-matched bottom padding (never stretched), and direct tile stream-slicing when a single full-page PNG exceeds memory/pixel caps.
+- **FluxQuality (`repoflux/capture/image_validator.py`)**: PNG chunk integrity, dimension bounds, minimum size, blank/black/white checks, SHA-256 + 64-bit dHash perceptual similarity, sequence completeness, and DOM error/HTTP/rate-limit/CAPTCHA/login validation. Invalid screenshots are never delivered.
+- **PNG Codec with Pure-Python Fallback (`repoflux/capture/_png.py`)**: Uses Pillow when installed (`repoflux[image]` / Termux `python-pillow`) and falls back automatically to a pure-Python stdlib 8-bit PNG codec with `zlib.decompressobj` decompression-bomb protection.
+- **Resumable Capture Checkpoints (`repoflux/capture/capture_resume.py`)**: Per-tile SHA-256 checkpointing in SQLite `capture_checkpoints` (plus `tmp/capture_checkpoints/` mirror) with automatic recapture whenever URL, dimensions, theme, mode, or page `content_fingerprint` changes.
+- **FluxPack (`repoflux/packaging/`)**: Date-wise per-repository folders (`repositories/YYYY-MM-DD/<owner>_<repo>_<github_id>/`, with backwards-compatible lookup of legacy flat v1.0.0/v1.1.0 folders), per-repository verified ZIP packaging (`packages/`), SHA-256 checksums, atomic writes, ZipSlip/symlink rejection, strict exclusion of `.env`/configs/DBs/logs/temp files, `store_png_uncompressed: true` default, automatic multi-part splitting (`_part_001.zip`, ...), and lossless PNG optimization without silently lowering quality or discarding content.
+- **Telegram Smart Folder Delivery V3 (`repoflux/delivery/`, `repoflux/telegram_bot.py`)**: Msg 1 canonical GitHub URL only (no generated captions), Msg 2+ verified ZIP document(s) replying to Msg 1 where supported, optional Msg 3 (off by default) 9:16 media group; five delivery modes (`folder`, `screenshots`, `full`, `complete`, `preview`); component-level message-ID tracking so retries resume only remaining unsent parts without duplicating confirmed links/archives; `delivery_uncertain` state on ambiguous post-send failures; 18-stage pipeline lifecycle (`PIPELINE_STAGES`).
+- **Telegram Remote Commands & CLI & Dashboard**: Added 6 authorized Telegram commands (26 total): `/capturemode`, `/deliverymode`, `/screenshots`, `/packages`, `/failed`, `/retry` (plus updated `/storage`). Added CLI commands/flags: `capture` (local-only default; requires `--send` and honors dedup unless `--resend`), `capture-mode`, `delivery-mode`, `screenshots [list|validate|retry]`, `packages [list|verify|rebuild]`, `queue resume|failed`, `doctor --browser`, `dashboard --capture|--packages`.
+- **SQLite Schema v3 & Config v3 (`repoflux/migrations.py`, `repoflux/database.py`, `repoflux/config.py`)**: Automatic pre-migration online backup; 7 new `repositories` columns and 9 new tables (`capture_jobs`, `capture_pages`, `screenshot_segments`, `screenshot_validation`, `repository_packages`, `package_parts`, `delivery_components`, `upload_history`, `capture_checkpoints`); preserves all delivered repository IDs as `fully_delivered`. Config v3 adds `packaging`, expanded `screenshot`/`telegram`/`performance`/`storage`, and env overrides (`REPOFLUX_CAPTURE_MODE`, `REPOFLUX_DELIVERY_MODE`, `REPOFLUX_PACKAGING_ENABLED`, `REPOFLUX_DATE_WISE_FOLDERS`, `REPOFLUX_WIFI_ONLY_UPLOAD`, `REPOFLUX_CHARGING_ONLY_CAPTURE`).
+- **SSRF & Redirect Protection (`repoflux/security.py`)**: Added `is_private_or_local_host`, `validate_github_public_page_url`, `validate_capture_url`, and `validate_redirect_target`.
+- **Documentation**: Added [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) and updated existing guides for v1.2.0.
+
+### Changed
+
+- Upgraded `VERSION` to `1.2.0`, banner edition to `Full Repository Capture Edition`, `pyproject.toml` (`image` extra Pillow `<14.0.0`, added `all` extra), `config.example.yaml`, `.env.example`, `scripts/install.sh` (creates `packages/` directory), and `.github/workflows/{ci,release}.yml`.
+- Updated `repoflux/screenshot.py` for Pillow 13/14 `get_flattened_data` compatibility (eliminating deprecation warnings).
+- Integrated `charging_only_capture`, `wifi_only_upload`, `min_free_ram_mb`, and FluxGuard recovery of interrupted captures and orphaned temporary ZIP files.
+
 ## [1.1.0] - 2026-12-16 — Advanced Discovery & Automation Edition
 
 ### Added

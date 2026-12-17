@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from repoflux import APP_NAME, EDITION, TAGLINE, get_version
 
@@ -106,6 +106,8 @@ def _build_parser() -> argparse.ArgumentParser:
     dash_grp.add_argument(
         "--discovery", action="store_true", help="Show discovery & pipeline view."
     )
+    dash_grp.add_argument("--capture", action="store_true", help="Show FluxCapture V3 view.")
+    dash_grp.add_argument("--packages", action="store_true", help="Show FluxPack archives view.")
     dash_grp.add_argument("--telegram", action="store_true", help="Show Telegram & delivery view.")
     dash_grp.add_argument("--system", action="store_true", help="Show system, battery & RAM view.")
     dash_grp.add_argument("--ranking", action="store_true", help="Show ViralScore ranking view.")
@@ -189,9 +191,21 @@ def _build_parser() -> argparse.ArgumentParser:
         "clear-failed", help="Delete failed queue entries (preserves repo history)."
     )
     p_qc.add_argument("--yes", action="store_true")
+    p_qrm = q_sub.add_parser(
+        "resume",
+        help="Resume partial or pending Telegram V3 deliveries without duplicating sent parts.",
+    )
+    p_qrm.add_argument("github_id", type=int, nargs="?", help="Optional specific GitHub ID.")
+    p_qrm.add_argument("--limit", type=int, default=20)
+    p_qf = q_sub.add_parser("failed", help="List failed and uncertain capture/delivery items.")
+    p_qf.add_argument("--limit", type=int, default=50)
+    p_qf.add_argument("--json", dest="cmd_json", action="store_true")
 
     p_doc = sub.add_parser("doctor", help="Run comprehensive system and connectivity diagnostics.")
     p_doc.add_argument("--quick", action="store_true", help="Skip live network/API probes.")
+    p_doc.add_argument(
+        "--browser", action="store_true", help="Run FluxCapture V3 browser diagnostics."
+    )
     p_doc.add_argument("--fix", action="store_true", help="Apply safe, non-destructive repairs.")
     p_doc.add_argument(
         "--yes", action="store_true", help="Confirm cleanup of stale temp files during --fix."
@@ -474,6 +488,82 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_rb.add_argument("--yes", action="store_true", help="Skip confirmation prompt.")
 
+    p_cap = sub.add_parser(
+        "capture",
+        help="Capture a GitHub repository via FluxCapture V3 (local-only by default; pass --send for Telegram).",
+    )
+    p_cap.add_argument(
+        "--url", help="Public GitHub repository URL to capture (omit to process queue)."
+    )
+    cap_mode_grp = p_cap.add_mutually_exclusive_group()
+    cap_mode_grp.add_argument("--full", action="store_const", const="full", dest="cap_mode")
+    cap_mode_grp.add_argument("--vertical", action="store_const", const="vertical", dest="cap_mode")
+    cap_mode_grp.add_argument("--combined", action="store_const", const="combined", dest="cap_mode")
+    cap_mode_grp.add_argument("--readme", action="store_const", const="readme", dest="cap_mode")
+    cap_mode_grp.add_argument("--extended", action="store_const", const="extended", dest="cap_mode")
+    p_cap.add_argument("--theme", choices=("dark", "light"), help="Override page theme.")
+    p_cap.add_argument(
+        "--extra",
+        nargs="+",
+        choices=("releases", "contributors", "license", "wiki", "docs"),
+        help="Extra public pages to capture when using --extended.",
+    )
+    p_cap.add_argument("--no-package", action="store_true", help="Skip building ZIP archive.")
+    p_cap.add_argument(
+        "--send", action="store_true", help="Explicitly deliver captured package to Telegram."
+    )
+    p_cap.add_argument(
+        "--resend", action="store_true", help="Allow resending even if already delivered."
+    )
+    p_cap.add_argument("--json", dest="cmd_json", action="store_true", help="Output JSON.")
+
+    p_cm = sub.add_parser("capture-mode", help="View or set the default FluxCapture V3 mode.")
+    p_cm.add_argument(
+        "value",
+        nargs="?",
+        choices=("full", "vertical", "combined", "readme", "extended"),
+        help="New capture mode.",
+    )
+    p_cm.add_argument("--json", dest="cmd_json", action="store_true")
+
+    p_dm = sub.add_parser(
+        "delivery-mode", help="View or set the default Telegram V3 delivery mode."
+    )
+    p_dm.add_argument(
+        "value",
+        nargs="?",
+        choices=("folder", "screenshots", "full", "complete", "preview"),
+        help="New delivery mode.",
+    )
+    p_dm.add_argument("--json", dest="cmd_json", action="store_true")
+
+    p_sc = sub.add_parser("screenshots", help="Inspect, validate, or retry captured screenshots.")
+    sc_sub = p_sc.add_subparsers(dest="sc_action")
+    p_scl = sc_sub.add_parser(
+        "list", help="List recent capture jobs and stored screenshot folders."
+    )
+    p_scl.add_argument("--limit", type=int, default=20)
+    p_scl.add_argument("--json", dest="cmd_json", action="store_true")
+    p_scv = sc_sub.add_parser("validate", help="Validate screenshot PNG integrity in a folder.")
+    p_scv.add_argument("target", nargs="?", help="Optional folder path or GitHub ID.")
+    p_scv.add_argument("--json", dest="cmd_json", action="store_true")
+    p_scr = sc_sub.add_parser("retry", help="Re-queue failed screenshot captures.")
+    p_scr.add_argument("github_id", type=int, nargs="?")
+
+    p_pk = sub.add_parser("packages", help="List, verify, or rebuild FluxPack ZIP archives.")
+    pk_sub = p_pk.add_subparsers(dest="pk_action")
+    p_pkl = pk_sub.add_parser("list", help="List recorded repository ZIP packages.")
+    p_pkl.add_argument("--limit", type=int, default=20)
+    p_pkl.add_argument("--json", dest="cmd_json", action="store_true")
+    p_pkv = pk_sub.add_parser("verify", help="Verify ZIP integrity and SHA-256 checksums.")
+    p_pkv.add_argument("target", nargs="?", help="Optional ZIP path or GitHub ID (omit for all).")
+    p_pkv.add_argument("--json", dest="cmd_json", action="store_true")
+    p_pkr = pk_sub.add_parser(
+        "rebuild", help="Rebuild a verified ZIP archive from its repo folder."
+    )
+    p_pkr.add_argument("target", help="Folder name or GitHub ID.")
+    p_pkr.add_argument("--json", dest="cmd_json", action="store_true")
+
     p_ver = sub.add_parser("version", help="Display the installed RepoFlux version.")
     p_ver.add_argument("--json", dest="cmd_json", action="store_true", help="Output JSON.")
 
@@ -677,6 +767,10 @@ def _dispatch(
         view = "overview"
         if getattr(args, "discovery", False):
             view = "discovery"
+        elif getattr(args, "capture", False):
+            view = "capture"
+        elif getattr(args, "packages", False):
+            view = "packages"
         elif getattr(args, "telegram", False):
             view = "telegram"
         elif getattr(args, "system", False):
@@ -955,8 +1049,85 @@ def _dispatch(
             removed = db.clear_failed_tasks()
             console.print(f"Cleared {removed} failed task(s).")
             return EXIT_OK
+        if action == "failed":
+            from repoflux.delivery.delivery_queue import DeliveryQueueManager
+
+            items = DeliveryQueueManager(cfg, db).list_failed(limit=getattr(args, "limit", 50))
+            if as_json:
+                print(json.dumps(items, indent=2))
+                return EXIT_OK
+            if not items:
+                console.print("No failed or uncertain items.")
+                return EXIT_OK
+            tbl = Table(title="Failed / Uncertain Items", header_style="bold cyan")
+            tbl.add_column("GitHub ID", justify="right")
+            tbl.add_column("Repository")
+            tbl.add_column("Stage")
+            tbl.add_column("Last Error")
+            for it in items:
+                tbl.add_row(
+                    str(it["github_id"]),
+                    str(it["full_name"]),
+                    str(it.get("pipeline_stage") or it.get("delivery_status") or ""),
+                    redact_text(str(it.get("last_error") or ""))[:70],
+                )
+            console.print(tbl)
+            return EXIT_OK
+        if action == "resume":
+            from repoflux.delivery.delivery_queue import DeliveryQueueManager
+
+            tok = cfg.credentials.telegram_bot_token
+            chat_id = cfg.credentials.telegram_chat_id.strip()
+            if not tok or not chat_id:
+                err_console.print("Telegram credentials not configured; cannot resume deliveries.")
+                return EXIT_AUTH
+            qm = DeliveryQueueManager(cfg, db)
+            with TelegramBot(tok, timeout_seconds=int(cfg.telegram["timeout_seconds"])) as bot:
+                if getattr(args, "github_id", None) is not None:
+                    res = qm.resume_one(int(args.github_id), bot, chat_id=chat_id)
+                    if as_json:
+                        print(json.dumps(res.to_dict(), indent=2))
+                    else:
+                        console.print(
+                            f"Resume {args.github_id}: {'OK' if res.success else 'FAILED'} "
+                            f"(sent={len(res.sent_components)} skipped={len(res.skipped_already_sent)})"
+                        )
+                    return EXIT_OK if res.success else EXIT_ERROR
+                outcomes = qm.resume_all(bot, limit=getattr(args, "limit", 20), chat_id=chat_id)
+            if as_json:
+                print(json.dumps(outcomes, indent=2))
+            else:
+                ok_cnt = sum(1 for o in outcomes if o.get("success"))
+                console.print(f"Resumed {ok_cnt}/{len(outcomes)} repository delivery/deliveries.")
+            return EXIT_OK
 
     if cmd == "doctor":
+        if getattr(args, "browser", False):
+            from repoflux.capture.browser import diagnose_browser
+
+            diag = diagnose_browser(cfg, probe_remote=not bool(args.quick))
+            if as_json:
+                print(json.dumps(diag, indent=2))
+            else:
+                tbl = Table(title="FluxCapture V3 Browser Diagnostics", header_style="bold cyan")
+                tbl.add_column("Property", style="bold cyan")
+                tbl.add_column("Value")
+                tbl.add_row("Ready", "YES" if diag["ready"] else "NO")
+                tbl.add_row("Backend", str(diag["backend_configured"]))
+                tbl.add_row("Capture mode", str(diag["capture_mode"]))
+                tbl.add_row("Local executable", str(diag["local_executable"] or "not found"))
+                tbl.add_row("Local version", str(diag["local_version"] or "N/A"))
+                tbl.add_row(
+                    "Remote Chromium", f"{diag['remote_status']} ({diag['remote_detail'] or '-'})"
+                )
+                tbl.add_row(
+                    "Pillow installed",
+                    "yes" if diag["pillow_installed"] else "no (stdlib PNG fallback)",
+                )
+                for h in diag.get("hints", []):
+                    tbl.add_row("Hint", str(h))
+                console.print(tbl)
+            return EXIT_OK if diag["ready"] else EXIT_BROWSER
         if getattr(args, "fix", False):
             from repoflux.fluxguard import FluxGuard
 
@@ -1807,6 +1978,11 @@ def _dispatch(
             format_bytes(usage["repositories_bytes"]),
             f"{usage['repository_folders']} folders, {usage['screenshots_on_disk']} screenshots",
         )
+        tbl.add_row(
+            "Packages",
+            format_bytes(usage.get("packages_bytes", 0)),
+            f"{usage.get('packages_zip_count', 0)} ZIP(s) in {usage.get('packages_dir', '')}",
+        )
         tbl.add_row("Database", format_bytes(usage["database_bytes"]), "SQLite (WAL)")
         tbl.add_row("Logs", format_bytes(usage["logs_bytes"]), "Rotated logs")
         tbl.add_row(
@@ -1924,6 +2100,393 @@ def _dispatch(
             )
         console.print(tbl)
         return EXIT_OK
+
+    if cmd == "capture-mode":
+        if args.value:
+            cfg = cm.set_capture_mode(args.value)
+        cur = str(cfg.screenshot.get("capture_mode", "combined"))
+        if as_json:
+            print(json.dumps({"capture_mode": cur}, indent=2))
+        else:
+            console.print(f"Capture mode: {cur}")
+        return EXIT_OK
+
+    if cmd == "delivery-mode":
+        if args.value:
+            cfg = cm.set_delivery_mode(args.value)
+        cur = str(cfg.telegram.get("delivery_mode", "folder"))
+        if as_json:
+            print(json.dumps({"delivery_mode": cur}, indent=2))
+        else:
+            console.print(f"Delivery mode: {cur}")
+        return EXIT_OK
+
+    if cmd == "capture":
+        from repoflux.capture.capture_manager import CaptureManager
+        from repoflux.delivery.telegram_sender import SmartTelegramSender
+        from repoflux.packaging.folder_manager import FolderManager
+        from repoflux.packaging.zip_builder import ZipBuilder
+        from repoflux.security import SecurityError, validate_github_repo_url
+
+        if not args.url:
+            sched = Scheduler(cfg, cm, db)
+            s_ok, s_fail = sched.process_screenshot_queue()
+            d_ok = d_fail = d_unc = 0
+            if args.send:
+                d_ok, d_fail, d_unc = sched.process_delivery_queue()
+            payload = {
+                "captured": s_ok,
+                "capture_failed": s_fail,
+                "delivered": d_ok,
+                "delivery_failed": d_fail,
+                "delivery_uncertain": d_unc,
+            }
+            if as_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                console.print(
+                    f"Queue capture finished: captured={s_ok}, failed={s_fail}"
+                    + (
+                        f", delivered={d_ok}, delivery_failed={d_fail}"
+                        if args.send
+                        else " (local-only; pass --send to deliver)"
+                    )
+                )
+            return EXIT_OK if s_fail == 0 and d_fail == 0 else EXIT_ERROR
+
+        try:
+            canonical = validate_github_repo_url(args.url)
+        except SecurityError as exc:
+            err_console.print(f"Invalid GitHub repository URL: {exc}")
+            return EXIT_USAGE
+
+        slug_parts = canonical.split("github.com/", 1)[1].split("/")
+        owner, repo_name = slug_parts[0], slug_parts[1]
+        full_name = f"{owner}/{repo_name}"
+        existing_repo = (
+            db.get_repository_by_name(full_name) if hasattr(db, "get_repository_by_name") else None
+        )
+        gid = int(existing_repo["github_id"]) if existing_repo else 0
+
+        fm = FolderManager(
+            cfg.paths.repositories_dir,
+            date_wise=bool(cfg.storage.get("date_wise_folders", True)),
+        )
+        rf = fm.resolve_folder(owner, repo_name, gid or None, create=True)
+        fm.write_github_link(rf, canonical)
+
+        cap_mgr = CaptureManager(cfg, db=db)
+        try:
+            bundle = cap_mgr.capture_repository(
+                canonical,
+                rf.root,
+                github_id=gid,
+                owner=owner,
+                repo_name=repo_name,
+                capture_mode=args.cap_mode,
+                theme=args.theme,
+                extra_pages=args.extra,
+            )
+        finally:
+            cap_mgr.close()
+
+        if not bundle.success:
+            if as_json:
+                print(json.dumps(bundle.to_dict(), indent=2))
+            else:
+                err_console.print(f"Capture failed: {bundle.error}")
+            return EXIT_BROWSER if not bundle.retryable else EXIT_ERROR
+
+        pkg_res = None
+        if not args.no_package and bool(cfg.packaging.get("enabled", True)):
+            pkg_res = ZipBuilder(cfg, db=db).build_package(
+                rf,
+                github_id=gid,
+                full_name=full_name,
+                job_id=bundle.job_id,
+                canonical_url=canonical,
+            )
+            if not pkg_res.success:
+                if as_json:
+                    print(
+                        json.dumps(
+                            {"capture": bundle.to_dict(), "package": pkg_res.to_dict()}, indent=2
+                        )
+                    )
+                else:
+                    err_console.print(f"Packaging failed: {pkg_res.error}")
+                return EXIT_ERROR
+
+        delivery_info: dict[str, Any] | None = None
+        if args.send:
+            already = False
+            if gid > 0 and not args.resend:
+                already = bool(
+                    (existing_repo and existing_repo.get("delivery_status") == "delivered")
+                    or (hasattr(db, "is_duplicate_handled") and db.is_duplicate_handled(gid))
+                )
+            if already:
+                msg = f"{full_name} was already delivered. Pass --resend to deliver again."
+                if as_json:
+                    print(
+                        json.dumps(
+                            {
+                                "capture": bundle.to_dict(),
+                                "skipped_duplicate": True,
+                                "message": msg,
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    console.print(msg)
+                return EXIT_OK
+            tok = cfg.credentials.telegram_bot_token
+            chat_id = cfg.credentials.telegram_chat_id.strip()
+            if not tok or not chat_id:
+                err_console.print("Telegram credentials not configured; capture saved locally.")
+                return EXIT_AUTH
+            with TelegramBot(tok, timeout_seconds=int(cfg.telegram["timeout_seconds"])) as bot:
+                sres = SmartTelegramSender(cfg, bot, db=db).deliver_repository(
+                    github_id=gid,
+                    repo_url=canonical,
+                    folder=rf,
+                    parts=pkg_res.parts if pkg_res else [],
+                    package_id=pkg_res.package_id if pkg_res else None,
+                    chat_id=chat_id,
+                    force_resend=bool(args.resend),
+                )
+            delivery_info = sres.to_dict()
+            if not sres.success:
+                if as_json:
+                    print(
+                        json.dumps(
+                            {"capture": bundle.to_dict(), "delivery": delivery_info}, indent=2
+                        )
+                    )
+                else:
+                    err_console.print(f"Delivery failed: {sres.error}")
+                return EXIT_ERROR
+
+        out_data = {
+            "capture": bundle.to_dict(),
+            "package": pkg_res.to_dict() if pkg_res else None,
+            "delivery": delivery_info,
+        }
+        if as_json:
+            print(json.dumps(out_data, indent=2))
+        else:
+            console.print(
+                f"Captured {full_name} -> {rf.root} "
+                f"(mode={bundle.capture_mode}, slices={bundle.screenshot_count})"
+            )
+            if pkg_res and pkg_res.primary_path:
+                console.print(
+                    f"Package: {pkg_res.primary_path} ({len(pkg_res.parts)} part(s), "
+                    f"{format_bytes(pkg_res.total_size_bytes)})"
+                )
+            if delivery_info:
+                console.print(
+                    f"Delivered to Telegram (link_msg={delivery_info.get('link_message_id')}, "
+                    f"zip_msg={delivery_info.get('archive_message_id')})"
+                )
+            else:
+                console.print("Saved locally only (pass --send to deliver to Telegram).")
+        return EXIT_OK
+
+    if cmd == "screenshots":
+        from repoflux.capture.image_validator import ImageQualityValidator
+        from repoflux.packaging.folder_manager import FolderManager
+
+        action = args.sc_action or "list"
+        fm = FolderManager(
+            cfg.paths.repositories_dir,
+            date_wise=bool(cfg.storage.get("date_wise_folders", True)),
+        )
+        if action == "list":
+            jobs = db.list_capture_jobs(limit=getattr(args, "limit", 20))
+            folders = [f.to_dict() for f in fm.list_folders()[: getattr(args, "limit", 20)]]
+            if as_json:
+                print(json.dumps({"jobs": jobs, "folders": folders}, indent=2))
+                return EXIT_OK
+            tbl = Table(title="Captured Screenshot Folders", header_style="bold cyan")
+            tbl.add_column("Date")
+            tbl.add_column("Folder")
+            tbl.add_column("Full PNG")
+            tbl.add_column("9:16 Slices", justify="right")
+            tbl.add_column("Size", justify="right")
+            for f in folders:
+                tbl.add_row(
+                    str(f.get("date") or "legacy"),
+                    str(f["folder_name"]),
+                    "yes" if f["has_full_screenshot"] else "no",
+                    str(f["screenshot_count"]),
+                    format_bytes(int(f["total_bytes"])),
+                )
+            console.print(tbl)
+            return EXIT_OK
+        if action == "validate":
+            val = ImageQualityValidator(min_bytes=int(cfg.screenshot.get("min_file_bytes", 12_000)))
+            target = getattr(args, "target", None)
+            if target:
+                tp = Path(target)
+                if not tp.is_dir() and target.isdigit():
+                    found = fm.find_existing_folder("", "", int(target))
+                    tp = found.root if found else tp
+                if not tp.is_dir():
+                    err_console.print(f"Folder not found: {target}")
+                    return EXIT_ERROR
+                targets = [tp]
+            else:
+                targets = [f.root for f in fm.list_folders()]
+            reports: list[dict[str, Any]] = []
+            all_ok = True
+            for tdir in targets:
+                shots = (
+                    sorted((tdir / "screenshots").glob("screenshot_*.png"))
+                    if (tdir / "screenshots").is_dir()
+                    else []
+                )
+                sres = (
+                    val.validate_sequence(
+                        shots,
+                        expected_width=int(cfg.screenshot.get("width", 1080)),
+                        expected_height=int(cfg.screenshot.get("height", 1920)),
+                    )
+                    if shots
+                    else None
+                )
+                full_p = tdir / "full_repository.png"
+                fchk = val.validate_image(full_p) if full_p.is_file() else None
+                ok = (
+                    (sres.valid if sres else True)
+                    and (fchk.valid if fchk else True)
+                    and bool(sres or fchk)
+                )
+                if not ok:
+                    all_ok = False
+                reports.append(
+                    {
+                        "folder": str(tdir),
+                        "valid": ok,
+                        "full_valid": fchk.valid if fchk else None,
+                        "sequence": sres.to_dict() if sres else None,
+                    }
+                )
+            if as_json:
+                print(json.dumps(reports, indent=2))
+            else:
+                for r in reports:
+                    console.print(f"[{'OK' if r['valid'] else 'FAIL'}] {r['folder']}")
+            return EXIT_OK if all_ok else EXIT_ERROR
+        if action == "retry":
+            count = db.retry_failed_tasks(getattr(args, "github_id", None))
+            console.print(f"Re-queued {count} failed task(s).")
+            return EXIT_OK
+
+    if cmd == "packages":
+        from repoflux.packaging.archive_validator import verify_zip_archive
+        from repoflux.packaging.folder_manager import FolderManager
+        from repoflux.packaging.zip_builder import ZipBuilder
+
+        action = args.pk_action or "list"
+        if action == "list":
+            pkgs = db.list_packages(limit=getattr(args, "limit", 20))
+            if as_json:
+                print(json.dumps(pkgs, indent=2))
+                return EXIT_OK
+            if not pkgs:
+                console.print("No packages recorded yet.")
+                return EXIT_OK
+            tbl = Table(title="Repository ZIP Packages", header_style="bold cyan")
+            tbl.add_column("ID", justify="right")
+            tbl.add_column("Repository")
+            tbl.add_column("Parts", justify="right")
+            tbl.add_column("Files", justify="right")
+            tbl.add_column("Size", justify="right")
+            tbl.add_column("Verified")
+            tbl.add_column("Path")
+            for p in pkgs:
+                tbl.add_row(
+                    str(p["id"]),
+                    str(p.get("full_name") or p["github_id"]),
+                    str(p.get("part_count", 1)),
+                    str(p.get("file_count", 0)),
+                    format_bytes(int(p.get("total_size_bytes", 0))),
+                    "yes" if p.get("verified") else "no",
+                    str(p.get("package_path") or ""),
+                )
+            console.print(tbl)
+            return EXIT_OK
+        if action == "verify":
+            target = getattr(args, "target", None)
+            checks: list[dict[str, Any]] = []
+            if target:
+                tp = Path(target)
+                if tp.is_file():
+                    checks.append(verify_zip_archive(tp).to_dict())
+                elif target.isdigit():
+                    pkg = db.get_latest_package(int(target))
+                    if not pkg:
+                        err_console.print(f"No package found for GitHub ID {target}.")
+                        return EXIT_ERROR
+                    for part in pkg.get("parts") or []:
+                        checks.append(
+                            verify_zip_archive(
+                                part["file_path"], expected_sha256=part.get("sha256")
+                            ).to_dict()
+                        )
+                else:
+                    err_console.print(f"Package not found: {target}")
+                    return EXIT_ERROR
+            else:
+                for zp in (
+                    sorted(cfg.paths.packages_dir.glob("*.zip"))
+                    if cfg.paths.packages_dir.is_dir()
+                    else []
+                ):
+                    checks.append(verify_zip_archive(zp).to_dict())
+            all_ok = all(c["valid"] for c in checks) if checks else True
+            if as_json:
+                print(json.dumps(checks, indent=2))
+            else:
+                for c in checks:
+                    console.print(
+                        f"[{'OK' if c['valid'] else 'FAIL'}] {c['path']} ({c['file_count']} files)"
+                    )
+            return EXIT_OK if all_ok else EXIT_ERROR
+        if action == "rebuild":
+            fm = FolderManager(
+                cfg.paths.repositories_dir,
+                date_wise=bool(cfg.storage.get("date_wise_folders", True)),
+            )
+            target = str(args.target)
+            rf = None
+            gid = 0
+            if target.isdigit():
+                gid = int(target)
+                rf = fm.find_existing_folder("", "", gid)
+            if rf is None:
+                for cand in fm.list_folders():
+                    if cand.folder_name == target or str(cand.root) == target:
+                        rf = cand
+                        break
+            if rf is None:
+                err_console.print(f"Repository folder not found: {target}")
+                return EXIT_ERROR
+            res = ZipBuilder(cfg, db=db).build_package(
+                rf, github_id=gid, full_name=rf.folder_name, force_rebuild=True
+            )
+            if as_json:
+                print(json.dumps(res.to_dict(), indent=2))
+            elif res.success:
+                console.print(
+                    f"Rebuilt package: {res.primary_path} ({len(res.parts)} part(s), "
+                    f"{format_bytes(res.total_size_bytes)})"
+                )
+            else:
+                err_console.print(f"Rebuild failed: {res.error}")
+            return EXIT_OK if res.success else EXIT_ERROR
 
     err_console.print(f"Unknown command: {cmd}")
     return EXIT_USAGE

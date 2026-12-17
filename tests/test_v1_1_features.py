@@ -83,10 +83,10 @@ def _sample_repo(github_id: int = 1001, **overrides: Any) -> dict[str, Any]:
 
 
 def test_version_and_edition() -> None:
-    assert get_version() == "1.1.0"
-    assert EDITION == "Advanced Discovery & Automation Edition"
-    assert CURRENT_CONFIG_VERSION == 2
-    assert LATEST_SCHEMA_VERSION == 2
+    assert get_version() == "1.2.0"
+    assert EDITION == "Full Repository Capture & Smart Folder Delivery"
+    assert CURRENT_CONFIG_VERSION == 3
+    assert LATEST_SCHEMA_VERSION == 3
 
 
 def test_velocity_requires_observations_and_computes_deltas() -> None:
@@ -346,8 +346,8 @@ def test_real_v1_0_0_to_v1_1_0_migration_preserves_data_and_creates_backup(tmp_p
 
     db = Database(db_path)
     applied = db.initialize(backup_before_migration=True)
-    assert applied == [2]
-    assert db.schema_version() == 2
+    assert applied == [2, 3]
+    assert db.schema_version() == 3
     assert db.last_migration_backup is not None and db.last_migration_backup.is_file()
 
     # Legacy delivered repo ID preserved & still treated as duplicate.
@@ -365,12 +365,12 @@ def test_real_v1_0_0_to_v1_1_0_migration_preserves_data_and_creates_backup(tmp_p
     assert ok is True
     db.close()
 
-    # v1 config with custom interval migrates to v2 with mode='custom' and preserves value.
+    # v1 config with custom interval migrates to latest with mode='custom' and preserves value.
     migrated, changed = migrate_config_dict(
         {"config_version": 1, "discovery": {"scan_interval_seconds": 9000, "minimum_stars": 33}}
     )
     assert changed is True
-    assert migrated["config_version"] == 2
+    assert migrated["config_version"] == 3
     assert migrated["discovery"]["scan_interval_seconds"] == 9000
     assert migrated["discovery"]["minimum_stars"] == 33
     assert migrated["discovery"]["mode"] == "custom"
@@ -444,7 +444,7 @@ def test_encrypted_backup_and_restore(
 def test_telegram_20_commands_callbacks_and_dedup(
     config: RepoFluxConfig, config_manager: ConfigManager, db: Database
 ) -> None:
-    assert len(SUPPORTED_COMMANDS) == 20
+    assert len(SUPPORTED_COMMANDS) == 26
     assert {"/watchlist", "/favorites", "/blocklist", "/report"}.issubset(set(SUPPORTED_COMMANDS))
 
     db.upsert_repository(_sample_repo(555), category="cybersecurity")

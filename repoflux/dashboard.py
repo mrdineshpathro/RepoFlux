@@ -62,7 +62,8 @@ def _format_memory(mem: dict[str, Any]) -> str:
 def build_dashboard_renderable(snapshot: dict[str, Any], *, view: str = "overview") -> Group:
     """Build a Rich renderable covering all RepoFlux operational metrics.
 
-    Supported *view* values: ``overview``, ``discovery``, ``telegram``, ``system``, ``ranking``.
+    Supported *view* values: ``overview``, ``discovery``, ``capture``, ``packages``,
+    ``telegram``, ``system``, ``ranking``.
     """
     tz = snapshot.get("timezone", "UTC")
     svc = snapshot.get("service", {})
@@ -75,8 +76,12 @@ def build_dashboard_renderable(snapshot: dict[str, Any], *, view: str = "overvie
     ranking = snapshot.get("ranking", {})
     system = snapshot.get("system", {})
     last_run = snapshot.get("last_run", {})
+    cap_pipe = snapshot.get("capture_pipeline", {})
+    pkg_info = snapshot.get("packaging", {})
     active_view = (
-        view if view in {"overview", "discovery", "telegram", "system", "ranking"} else "overview"
+        view
+        if view in {"overview", "discovery", "capture", "packages", "telegram", "system", "ranking"}
+        else "overview"
     )
 
     if svc.get("running"):
@@ -239,11 +244,66 @@ def build_dashboard_renderable(snapshot: dict[str, Any], *, view: str = "overvie
                 r["full_name"], str(r.get("stars", 0)), vs, str(r.get("viral_tier") or "Low"), vel
             )
         body_panels.append(rt)
+    elif active_view == "capture":
+        ct = Table(box=box.SIMPLE, show_header=False, expand=True)
+        ct.add_column("Metric", style="bold cyan", width=30)
+        ct.add_column("Value")
+        ct.add_row("Capture mode", str(conn.get("capture_mode", "combined")))
+        ct.add_row("Browser status", str(conn.get("browser", "missing")))
+        ct.add_row(
+            "Jobs (total / completed)",
+            f"{cap_pipe.get('jobs_total', 0)} / {cap_pipe.get('jobs_completed', 0)}",
+        )
+        ct.add_row(
+            "Jobs (in-progress / incomplete / failed)",
+            f"{cap_pipe.get('jobs_in_progress', 0)} / {cap_pipe.get('jobs_incomplete', 0)} / {cap_pipe.get('jobs_failed', 0)}",
+        )
+        ct.add_row("Vertical slices recorded", str(cap_pipe.get("segments_total", 0)))
+        ct.add_row(
+            "Screenshots on disk (full / 9:16)",
+            f"{storage.get('full_screenshots_on_disk', 0)} / {storage.get('vertical_screenshots_on_disk', 0)}",
+        )
+        ct.add_row("Active capture checkpoints", str(cap_pipe.get("checkpoints_active", 0)))
+        body_panels.append(
+            Panel(
+                ct,
+                title="[bold cyan]FluxCapture V3 Pipeline[/bold cyan]",
+                border_style="cyan",
+                box=box.ROUNDED,
+            )
+        )
+    elif active_view == "packages":
+        pt = Table(box=box.SIMPLE, show_header=False, expand=True)
+        pt.add_column("Metric", style="bold cyan", width=30)
+        pt.add_column("Value")
+        pt.add_row("Packaging enabled", "yes" if pkg_info.get("enabled", True) else "no")
+        pt.add_row(
+            "Format / max archive",
+            f"{pkg_info.get('format', 'zip')} / {pkg_info.get('max_archive_mb', 48)} MB",
+        )
+        pt.add_row("Split oversized", "yes" if pkg_info.get("split_oversized", True) else "no")
+        pt.add_row(
+            "Packages (verified / total)",
+            f"{cap_pipe.get('packages_verified', 0)} / {cap_pipe.get('packages_total', 0)}",
+        )
+        pt.add_row(
+            "Packages on disk",
+            f"{storage.get('packages_zip_count', 0)} ZIPs ({format_bytes(int(storage.get('packages_bytes', 0)))})",
+        )
+        body_panels.append(
+            Panel(
+                pt,
+                title="[bold magenta]FluxPack Archives[/bold magenta]",
+                border_style="magenta",
+                box=box.ROUNDED,
+            )
+        )
     elif active_view == "telegram":
         tt = Table(box=box.SIMPLE, show_header=False, expand=True)
         tt.add_column("Setting", style="bold cyan", width=26)
         tt.add_column("Value")
         tt.add_row("Telegram status", str(conn.get("telegram", "unknown")))
+        tt.add_row("Delivery mode", str(conn.get("delivery_mode", "folder")))
         tt.add_row(
             "Inline buttons", "enabled" if conn.get("telegram_inline_buttons") else "disabled"
         )
@@ -339,7 +399,7 @@ def build_dashboard_renderable(snapshot: dict[str, Any], *, view: str = "overvie
         )
 
     footer = Text(
-        f" View: {active_view} · Views: --discovery --telegram --system --ranking · Press Ctrl+C to exit",
+        f" View: {active_view} · Views: --capture --packages --discovery --telegram --system --ranking · Press Ctrl+C to exit",
         style="dim white",
     )
     body_panels.append(footer)

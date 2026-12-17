@@ -65,6 +65,7 @@ class Scheduler:
         *,
         github: GitHubClient | None = None,
         screenshot_engine: ScreenshotEngine | None = None,
+        capture_manager: Any | None = None,
         telegram_bot: TelegramBot | None = None,
         connectivity_check: Any = check_internet_connectivity,
         sleep_fn: Any = time.sleep,
@@ -74,7 +75,12 @@ class Scheduler:
         self.db = db
         self.storage = StorageManager(config, db)
         self._github_override = github
+        self._legacy_shot_override = screenshot_engine is not None and not hasattr(
+            screenshot_engine, "capture_repository"
+        )
         self.screenshot_engine = screenshot_engine or ScreenshotEngine(config)
+        self._capture_manager_override = capture_manager
+        self.capture_manager = capture_manager
         self._telegram_override = telegram_bot
         self._check_online = connectivity_check
         self._sleep = sleep_fn
@@ -82,6 +88,18 @@ class Scheduler:
         self.wake_event = threading.Event()
         self._scan_lock = threading.Lock()
         self._last_update_check_ts = 0.0
+
+    def _get_capture_manager(self) -> Any | None:
+        """Return FluxCapture V3 manager, or None when a legacy single-shot stub is injected."""
+        if self._capture_manager_override is not None:
+            return self._capture_manager_override
+        if self._legacy_shot_override:
+            return None
+        if self.capture_manager is None:
+            from repoflux.capture.capture_manager import CaptureManager
+
+            self.capture_manager = CaptureManager(self.config, db=self.db, sleep_fn=self._sleep)
+        return self.capture_manager
 
     def reload_config(self) -> None:
         self.config = self.config_manager.load()
@@ -91,6 +109,13 @@ class Scheduler:
                 self.screenshot_engine.close()
             except Exception as exc:
                 log.debug("Failed closing previous screenshot engine on reload: %s", exc)
+        if self.capture_manager is not None and self._capture_manager_override is None:
+            if hasattr(self.capture_manager, "close"):
+                try:
+                    self.capture_manager.close()
+                except Exception as exc:
+                    log.debug("Failed closing capture manager on reload: %s", exc)
+            self.capture_manager = None
         self.screenshot_engine = ScreenshotEngine(self.config)
         self.wake_event.set()
 
@@ -174,17 +199,33 @@ class Scheduler:
         from repoflux.platform_env import get_battery_status, get_memory_status
 
         perf = self.config.performance
-        if perf.get("charging_only", False):
+        if perf.get("charging_only", False) or perf.get("charging_only_capture", False):
             batt = get_battery_status()
             if batt.available and not batt.is_charging:
-                return "charging_only enabled and device is not charging."
+                return "charging_only_capture enabled and device is not charging."
+        min_free_ram = int(perf.get("min_free_ram_mb", 0) or 0)
         max_ram_mb = int(perf.get("max_memory_mb", 0) or 0)
-        if max_ram_mb > 0:
+        if min_free_ram > 0 or max_ram_mb > 0:
             mem = get_memory_status()
             if mem.available_bytes is not None:
                 avail_mb = mem.available_bytes / (1024 * 1024)
-                if avail_mb < min(128.0, max_ram_mb / 2.0):
-                    return f"Low available RAM ({int(avail_mb)} MiB); deferring browser launch."
+                floor = max(
+                    float(min_free_ram), min(128.0, max_ram_mb / 2.0) if max_ram_mb > 0 else 0.0
+                )
+                if avail_mb < floor:
+                    return f"Low available RAM ({int(avail_mb)} MiB < {int(floor)} MiB); deferring browser launch."
+        return None
+
+    def _should_defer_uploads(self, *, trigger: str) -> str | None:
+        if trigger == "manual":
+            return None
+        from repoflux.platform_env import is_on_wifi
+
+        perf = self.config.performance
+        if perf.get("wifi_only_upload", False) or perf.get("wifi_only", False):
+            wifi = is_on_wifi()
+            if wifi is False:
+                return "wifi_only_upload enabled and device is not on Wi-Fi."
         return None
 
     def run_scan(
@@ -321,10 +362,14 @@ class Scheduler:
                         summary.screenshots_captured = s_ok
                         summary.screenshots_failed = s_fail
                 if deliver and self.config.telegram.get("enabled", True):
-                    d_ok, d_fail, d_unc = self.process_delivery_queue()
-                    summary.delivered = d_ok
-                    summary.delivery_failed = d_fail
-                    summary.delivery_uncertain = d_unc
+                    up_defer = self._should_defer_uploads(trigger=trigger)
+                    if up_defer:
+                        log.info("Deferring delivery queue: %s", up_defer)
+                    else:
+                        d_ok, d_fail, d_unc = self.process_delivery_queue()
+                        summary.delivered = d_ok
+                        summary.delivery_failed = d_fail
+                        summary.delivery_uncertain = d_unc
 
                 # Optional separate watchlist monitoring sweep.
                 if (
@@ -427,6 +472,7 @@ class Scheduler:
         failed = 0
         want_delivery = bool(self.config.telegram.get("enabled", True))
         max_attempts = int(self.config.database.get("max_queue_attempts", 5))
+        cap_mgr = self._get_capture_manager()
 
         for _ in range(max_items):
             task = self.db.claim_next_task("screenshot", self.worker_id)
@@ -434,6 +480,104 @@ class Scheduler:
                 break
             tid = int(task["id"])
             gid = int(task["github_id"])
+
+            if cap_mgr is not None:
+                from repoflux.packaging.folder_manager import FolderManager
+                from repoflux.packaging.zip_builder import ZipBuilder
+
+                fm = FolderManager(
+                    self.config.paths.repositories_dir,
+                    date_wise=bool(self.config.storage.get("date_wise_folders", True)),
+                )
+                rf = fm.resolve_folder(task["owner"], task["name"], gid, create=True)
+                fm.write_github_link(rf, task["url"])
+                bundle = cap_mgr.capture_repository(
+                    task["url"],
+                    rf.root,
+                    github_id=gid,
+                    owner=task["owner"],
+                    repo_name=task["name"],
+                )
+                if bundle.success:
+                    primary_shot = bundle.full_screenshot_path or (
+                        bundle.slices[0].path if bundle.slices else None
+                    )
+                    if bool(self.config.packaging.get("enabled", True)):
+                        pkg_res = ZipBuilder(self.config, db=self.db).build_package(
+                            rf,
+                            github_id=gid,
+                            full_name=task["full_name"],
+                            job_id=bundle.job_id,
+                            canonical_url=task["url"],
+                        )
+                        if not pkg_res.success:
+                            delay = backoff_delay(
+                                int(task["attempts"]) + 1, base=30.0, max_delay=3600.0
+                            )
+                            self.db.fail_task(
+                                tid,
+                                gid,
+                                "screenshot",
+                                error=f"Packaging failed: {pkg_res.error}",
+                                retryable=False,
+                                retry_delay_seconds=delay,
+                            )
+                            failed += 1
+                            log.warning(
+                                "Packaging failed for %s: %s", task["full_name"], pkg_res.error
+                            )
+                            continue
+                    self.db.complete_screenshot_task(
+                        tid,
+                        gid,
+                        folder_path=str(rf.root),
+                        screenshot_path=str(primary_shot) if primary_shot else str(rf.root),
+                        enqueue_delivery=want_delivery,
+                        max_delivery_attempts=max_attempts,
+                    )
+                    if hasattr(self.db, "record_screenshot_event") and primary_shot is not None:
+                        self.db.record_screenshot_event(
+                            github_id=gid,
+                            full_name=task["full_name"],
+                            preset=str(self.config.screenshot.get("capture_mode", "combined")),
+                            theme=str(self.config.screenshot.get("theme", "dark")),
+                            backend=str(bundle.backend or "cdp-v3"),
+                            width=int(self.config.screenshot.get("width", 1080)),
+                            height=int(
+                                bundle.scroll_report.final_height_px
+                                if bundle.scroll_report
+                                else self.config.screenshot.get("height", 1920)
+                            ),
+                            size_bytes=primary_shot.stat().st_size if primary_shot.is_file() else 0,
+                            file_path=str(primary_shot),
+                            status="captured",
+                        )
+                    captured += 1
+                    log.info(
+                        "Captured %s via FluxCapture V3 (mode=%s slices=%d)",
+                        task["full_name"],
+                        bundle.capture_mode,
+                        bundle.screenshot_count,
+                    )
+                else:
+                    delay = backoff_delay(int(task["attempts"]) + 1, base=30.0, max_delay=3600.0)
+                    new_status = self.db.fail_task(
+                        tid,
+                        gid,
+                        "screenshot",
+                        error=bundle.error or "FluxCapture V3 failed",
+                        retryable=bundle.retryable,
+                        retry_delay_seconds=delay,
+                    )
+                    failed += 1
+                    log.warning(
+                        "FluxCapture failed for %s (status=%s): %s",
+                        task["full_name"],
+                        new_status,
+                        bundle.error,
+                    )
+                continue
+
             folder = self.storage.get_repo_folder(task["owner"], task["name"], gid, create=True)
             result = self.screenshot_engine.capture(
                 task["url"],
@@ -524,7 +668,10 @@ class Scheduler:
                 tid = int(task["id"])
                 gid = int(task["github_id"])
                 shot_path_str = task.get("screenshot_path")
-                if not shot_path_str or not Path(shot_path_str).is_file():
+                use_v3_delivery = hasattr(bot, "send_repository_link") and hasattr(
+                    bot, "send_document"
+                )
+                if not use_v3_delivery and (not shot_path_str or not Path(shot_path_str).is_file()):
                     self.db.fail_task(
                         tid,
                         gid,
@@ -537,6 +684,102 @@ class Scheduler:
 
                 if idx > 0 and pacing > 0:
                     self._sleep(pacing)
+
+                if use_v3_delivery:
+                    from repoflux.delivery.delivery_queue import DeliveryQueueManager
+                    from repoflux.delivery.telegram_sender import SmartTelegramSender
+                    from repoflux.packaging.folder_manager import FolderManager
+                    from repoflux.packaging.zip_builder import ZipBuilder
+
+                    dmode = str(self.config.telegram.get("delivery_mode", "folder")).lower()
+                    fm = FolderManager(
+                        self.config.paths.repositories_dir,
+                        date_wise=bool(self.config.storage.get("date_wise_folders", True)),
+                    )
+                    rf = fm.find_existing_folder(task["owner"], task["name"], gid)
+                    qm = DeliveryQueueManager(self.config, self.db)
+                    parts, pkg_id = qm._load_package_parts(gid)
+                    if (
+                        dmode in {"folder", "complete"}
+                        and not parts
+                        and rf is not None
+                        and bool(self.config.packaging.get("enabled", True))
+                    ):
+                        built = ZipBuilder(self.config, db=self.db).build_package(
+                            rf,
+                            github_id=gid,
+                            full_name=task["full_name"],
+                            canonical_url=task["url"],
+                        )
+                        if built.success:
+                            parts = built.parts
+                            pkg_id = built.package_id
+                    if dmode in {"folder", "complete"} and not parts:
+                        self.db.fail_task(
+                            tid,
+                            gid,
+                            "delivery",
+                            error="Verified ZIP package missing on disk; rebuild package before retrying.",
+                            retryable=False,
+                        )
+                        failed += 1
+                        continue
+                    sender = SmartTelegramSender(self.config, bot, db=self.db, sleep_fn=self._sleep)
+                    sres = sender.deliver_repository(
+                        github_id=gid,
+                        repo_url=task["url"],
+                        folder=rf,
+                        parts=parts,
+                        package_id=pkg_id,
+                        delivery_mode=dmode,
+                        chat_id=chat_id,
+                    )
+                    if sres.success:
+                        self.db.complete_delivery_task(
+                            tid, gid, message_id=sres.primary_message_id, chat_id=chat_id
+                        )
+                        if bool(self.config.storage.get("delete_package_after_delivery", False)):
+                            for p in parts:
+                                p.path.unlink(missing_ok=True)
+                        delivered += 1
+                        log.info(
+                            "Delivered %s via Telegram V3 (mode=%s link_msg=%s zip_msg=%s)",
+                            task["full_name"],
+                            dmode,
+                            sres.link_message_id,
+                            sres.archive_message_id,
+                        )
+                    elif sres.delivery_uncertain:
+                        self.db.mark_delivery_uncertain(
+                            tid, gid, sres.error or "Uncertain Telegram delivery outcome."
+                        )
+                        uncertain += 1
+                    elif sres.retry_after is not None:
+                        wait_s = float(sres.retry_after + 2)
+                        self.db.fail_task(
+                            tid,
+                            gid,
+                            "delivery",
+                            error=sres.error or f"Telegram rate limit ({wait_s}s)",
+                            retryable=True,
+                            retry_delay_seconds=wait_s,
+                            count_attempt=False,
+                        )
+                        break
+                    else:
+                        delay = backoff_delay(
+                            int(task["attempts"]) + 1, base=30.0, max_delay=3600.0
+                        )
+                        self.db.fail_task(
+                            tid,
+                            gid,
+                            "delivery",
+                            error=sres.error or "Telegram V3 delivery failed.",
+                            retryable=sres.retryable,
+                            retry_delay_seconds=delay,
+                        )
+                        failed += 1
+                    continue
 
                 if inline_buttons:
                     res = bot.send_repository(

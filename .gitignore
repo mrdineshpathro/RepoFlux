@@ -21,6 +21,7 @@ logs/
 *.log
 backups/
 repositories/
+packages/
 run/
 tmp/
 releases/

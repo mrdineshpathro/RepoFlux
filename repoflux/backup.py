@@ -131,15 +131,28 @@ def create_backup(
             secrets_encrypted = True
 
         if include_screenshots and not database_only and config.paths.repositories_dir.is_dir():
-            for folder in sorted(config.paths.repositories_dir.iterdir()):
-                if not folder.is_dir() or folder.is_symlink():
+            repos_base = config.paths.repositories_dir.resolve()
+            for root_str, dirs, files in os.walk(config.paths.repositories_dir, followlinks=False):
+                dirs.sort()
+                root = Path(root_str)
+                if root.is_symlink() or root.name.startswith("."):
+                    dirs.clear()
                     continue
-                for fname in ("screenshot.png", "github_link.txt"):
-                    fp = folder / fname
-                    if fp.is_file() and not fp.is_symlink():
-                        arc = f"repositories/{folder.name}/{fname}"
-                        checksums[arc] = compute_sha256(fp)
-                        staged_files.append((fp, arc))
+                for fname in sorted(files):
+                    if fname.startswith("."):
+                        continue
+                    fp = root / fname
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    if fp.suffix.lower() not in {".png", ".txt"}:
+                        continue
+                    try:
+                        rel = fp.resolve().relative_to(repos_base)
+                    except ValueError:
+                        continue
+                    arc = f"repositories/{rel.as_posix()}"
+                    checksums[arc] = compute_sha256(fp)
+                    staged_files.append((fp, arc))
 
         metadata: dict[str, Any] = {
             "format_version": 2,
@@ -284,15 +297,30 @@ def restore_backup(
         repos_src = extract_dir / "repositories"
         if repos_src.is_dir():
             ensure_private_dir(config.paths.repositories_dir, mode=0o700)
-            for folder in repos_src.iterdir():
-                if not folder.is_dir():
+            src_base = repos_src.resolve()
+            dest_base = config.paths.repositories_dir.resolve()
+            for root_str, dirs, files in os.walk(repos_src, followlinks=False):
+                dirs.sort()
+                root = Path(root_str)
+                if root.is_symlink() or root.name.startswith("."):
+                    dirs.clear()
                     continue
-                dest_folder = config.paths.repositories_dir / folder.name
-                ensure_private_dir(dest_folder, mode=0o700)
-                for fname in ("screenshot.png", "github_link.txt"):
-                    fp = folder / fname
-                    if fp.is_file():
-                        write_private_file(dest_folder / fname, fp.read_bytes(), mode=0o600)
+                for fname in sorted(files):
+                    if fname.startswith("."):
+                        continue
+                    fp = root / fname
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    if fp.suffix.lower() not in {".png", ".txt"}:
+                        continue
+                    try:
+                        rel = fp.resolve().relative_to(src_base)
+                        target = (dest_base / rel).resolve()
+                        target.relative_to(dest_base)
+                    except ValueError:
+                        continue
+                    ensure_private_dir(target.parent, mode=0o700)
+                    write_private_file(target, fp.read_bytes(), mode=0o600)
 
         # Ensure restored data matches current app config & schema versions.
         config_manager.migrate_on_disk()

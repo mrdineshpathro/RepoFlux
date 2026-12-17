@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-22c55e.svg"></a>
-  <a href="VERSION"><img alt="Version: v1.1.0" src="https://img.shields.io/badge/Version-v1.1.0-22d3ee.svg"></a>
+  <a href="VERSION"><img alt="Version: v1.2.0" src="https://img.shields.io/badge/Version-v1.2.0-22d3ee.svg"></a>
   <img alt="Python: 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-a855f7.svg">
   <img alt="Platform: Termux ARM64 | Kali Linux" src="https://img.shields.io/badge/Platform-Termux%20ARM64%20%7C%20Kali%20Linux-0ea5e9.svg">
 </p>
@@ -26,6 +26,14 @@
 RepoFlux requires **no AI model and no paid API**. It does **not** generate YouTube scripts, SEO titles, descriptions, hashtags, tags, voiceovers, or synthetic thumbnails, and it **never** clones, installs, or executes discovered software.
 
 ---
+
+## What's New in v1.2.0 — Full Repository Capture & Smart Folder Delivery
+
+- **FluxCapture V3 (`repoflux/capture/`)** — Isolated headless Chromium CDP sessions, intelligent auto-scroll (dynamic height growth, lazy images, stabilization, endless-scroll guard), native full-page capture with automatic fallback to checkpointed viewport tiles and memory-bounded vertical stitching, and five capture modes (`combined` default, `full`, `vertical`, `readme`, `extended` with opt-in extra public pages).
+- **FluxSlice & FluxQuality** — Sequential `1080 × 1920` (9:16) vertical PNG slices (`screenshot_001.png`, ...) with 120 px configurable overlap, smart boundary adjustment, sticky-element hiding, neutral bottom padding (never stretched), plus PNG integrity, blank/black/white, SHA-256/dHash duplicate-frame, sequence completeness, and DOM error/CAPTCHA/login validation. Includes Pillow acceleration with a pure-Python stdlib 8-bit PNG fallback.
+- **FluxPack (`repoflux/packaging/`)** — Date-wise per-repository folders (`repositories/YYYY-MM-DD/<owner>_<repo>_<github_id>/`, compatible with legacy flat v1.0.0/v1.1.0 folders), verified per-repository ZIP archives (`packages/`) with SHA-256 checksums, ZipSlip/symlink blocking, strict exclusion of secrets/configs/DBs/logs, automatic multi-part splitting for oversized collections, and lossless PNG optimization without silent quality loss.
+- **Telegram Smart Folder Delivery V3 (`repoflux/delivery/`)** — Message 1 sends the canonical GitHub URL only; Message 2+ sends the verified ZIP archive as a document (replying to Message 1 where supported); optional Message 3 (off by default) sends a 9:16 media group. Five modes (`folder` default, `screenshots`, `full`, `complete`, `preview`), 18-stage pipeline tracking, component-level resumable uploads (never duplicating confirmed links/parts), `delivery_uncertain` safety, and 26 authorized Telegram commands (adding `/capturemode`, `/deliverymode`, `/screenshots`, `/packages`, `/failed`, `/retry`).
+- **New CLI, Dashboard & Termux Optimization** — `capture` (local-only default; requires `--send` and honors dedup unless `--resend`), `capture-mode`, `delivery-mode`, `screenshots [list|validate|retry]`, `packages [list|verify|rebuild]`, `queue resume|failed`, `doctor --browser`, `dashboard --capture|--packages`, `charging_only_capture`, `wifi_only_upload`, `min_free_ram_mb`, and safe automatic v1.1.0 → v1.2.0 DB/config migration with pre-migration backup. See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ## What's New in v1.1.0 — Advanced Discovery & Automation Edition
 
@@ -62,13 +70,13 @@ RepoFlux requires **no AI model and no paid API**. It does **not** generate YouT
 
 ```mermaid
 flowchart LR
-    GH[GitHub REST API] --> DISC[Discovery & Ranking]
-    DISC --> DB[(SQLite WAL + Queue)]
-    DB --> SHOT[Headless Chromium\n1080x1920 PNG]
-    SHOT --> VAL[PNG & Page Validator]
-    VAL --> FS[repositories/owner_repo_id/]
-    VAL --> DB
-    DB --> TG[Telegram Bot API\nPNG Document + URL]
+    GH[GitHub REST API] --> DISC[Discovery & ViralScore]
+    DISC --> DB[(SQLite WAL v3\n18-Stage Pipeline)]
+    DB --> CAP[FluxCapture V3\nScroll + Full/Tiled PNG]
+    CAP --> SLICE[FluxSlice 9:16\n+ FluxQuality]
+    SLICE --> FS[repositories/YYYY-MM-DD/\nowner_repo_id/]
+    FS --> PACK[FluxPack Verified ZIP\n+ Split Parts]
+    PACK --> TG[Telegram V3\nURL -> ZIP Document]
     SCHED[Event-Driven Scheduler\n& Supervisor] --> DISC
     SCHED --> SHOT
     SCHED --> TG
@@ -203,6 +211,8 @@ Global flags: `--home`, `-q/--quiet`, `--json`, `--plain`, `--no-color`, `--no-b
 - [Installation & Android Termux Smoke-Test Checklist](docs/INSTALLATION.md)
 - [Configuration & Ranking Reference](docs/CONFIGURATION.md)
 - [Architecture & Delivery Semantics](docs/ARCHITECTURE.md)
+- [Screenshots, FluxSlice & FluxPack Guide](docs/SCREENSHOTS.md)
+- [CLI Reference](docs/CLI.md)
 - [Telegram Bot & Remote Control Guide](docs/TELEGRAM.md)
 - [Updating, Signing & Rollback Guide](docs/UPDATING.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)

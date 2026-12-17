@@ -5,10 +5,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import logging
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import tarfile
@@ -167,6 +169,130 @@ def validate_github_repo_url(url: str) -> str:
         repo = repo[:-4]
     owner, repo = validate_github_repo_slug(f"{owner}/{repo}")
     return f"https://github.com/{owner}/{repo}"
+
+
+_LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+_BLOCKED_GITHUB_SUBPATH_PREFIXES = frozenset(
+    {"login", "session", "signup", "join", "settings", "password_reset", "auth", "oauth"}
+)
+_ALLOWED_GITHUB_EXTRA_ROOTS = frozenset(
+    {"releases", "graphs", "blob", "tree", "wiki", "tags", "security", "issues", "discussions"}
+)
+
+
+def is_private_or_local_host(host: str, *, resolve_dns: bool = False) -> bool:
+    """Return True if *host* refers to a loopback, private, link-local, or local network address."""
+    cleaned = str(host or "").strip().lower().rstrip(".")
+    if not cleaned:
+        return True
+    if cleaned in {"localhost", "ip6-localhost", "ip6-loopback", "0.0.0.0"}:  # noqa: S104  # nosec B104
+        return True
+    if cleaned.endswith(_LOCAL_HOST_SUFFIXES):
+        return True
+    try:
+        ip = ipaddress.ip_address(cleaned.strip("[]"))
+        return bool(
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        pass
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(cleaned, None, proto=socket.IPPROTO_TCP)
+            for _fam, _type, _proto, _canon, sockaddr in infos:
+                addr = str(sockaddr[0]).split("%", 1)[0]
+                if is_private_or_local_host(addr, resolve_dns=False):
+                    return True
+        except OSError:
+            return False
+    return False
+
+
+def validate_github_public_page_url(url: str) -> str:
+    """Validate an HTTPS public GitHub repository page or safe read-only subpath URL."""
+    if not isinstance(url, str):
+        raise SecurityError("GitHub page URL must be a string.")
+    raw = url.strip()
+    if any(ch in raw for ch in ("\r", "\n", "\x00", "\t", " ")):
+        raise SecurityError("URL contains illegal whitespace or control characters.")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise SecurityError(f"Only HTTPS GitHub URLs are permitted, got {parsed.scheme!r}.")
+    if parsed.username or parsed.password or parsed.port is not None:
+        raise SecurityError("GitHub URL must not embed credentials or a custom port.")
+    if (parsed.hostname or "").lower() != "github.com":
+        raise SecurityError(f"URL host must be github.com, got {parsed.hostname!r}.")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise SecurityError("GitHub page URL must not contain query parameters or fragments.")
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) < 2:
+        raise SecurityError(f"URL must point to /owner/repo[/...], got {parsed.path!r}.")
+    if any(p in {".", ".."} for p in parts):
+        raise SecurityError("URL path contains traversal segments.")
+    owner, repo = validate_github_repo_slug(f"{parts[0]}/{parts[1]}")
+    if len(parts) == 2:
+        return f"https://github.com/{owner}/{repo}"
+    if parts[2].lower() in _BLOCKED_GITHUB_SUBPATH_PREFIXES:
+        raise SecurityError(f"Disallowed GitHub subpath: /{parts[2]}")
+    if parts[2].lower() not in _ALLOWED_GITHUB_EXTRA_ROOTS:
+        raise SecurityError(f"Unsupported public GitHub subpath: /{parts[2]}")
+    return "https://github.com/" + "/".join([owner, repo, *parts[2:]])
+
+
+def validate_capture_url(url: str, *, allow_local_test_urls: bool = False) -> tuple[str, str, str]:
+    """Validate a URL for FluxCapture V3 and return ``(canonical_url, owner, repo_name)``.
+
+    Permits only canonical public ``https://github.com/<owner>/<repo>`` URLs unless
+    *allow_local_test_urls* is explicitly enabled for controlled local integration tests.
+    """
+    raw = str(url or "").strip()
+    if allow_local_test_urls:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme.lower() in {"http", "https"} and host in {"127.0.0.1", "localhost", "::1"}:
+            if parsed.username or parsed.password:
+                raise SecurityError("Test capture URL must not embed credentials.")
+            parts = [p for p in parsed.path.split("/") if p]
+            owner = sanitize_filename(parts[0] if len(parts) >= 2 else "local", max_len=40)
+            repo = sanitize_filename(parts[1] if len(parts) >= 2 else "repo", max_len=80)
+            return raw, owner, repo
+    canonical = validate_github_repo_url(raw)
+    parts = [p for p in urlparse(canonical).path.split("/") if p]
+    return canonical, parts[0], parts[1]
+
+
+def validate_redirect_target(
+    url: str,
+    *,
+    allowed_hosts: frozenset[str] = frozenset({"github.com"}),
+    allow_local: bool = False,
+    resolve_dns: bool = False,
+) -> str:
+    """Ensure a browser redirect target stays on allowed public HTTPS hosts (blocks SSRF)."""
+    raw = str(url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")):
+        raise SecurityError("Empty or malformed redirect target.")
+    parsed = urlparse(raw)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if parsed.username or parsed.password:
+        raise SecurityError("Redirect target must not embed credentials.")
+    if allow_local and scheme in {"http", "https"} and host in {"127.0.0.1", "localhost", "::1"}:
+        return raw
+    if scheme != "https":
+        raise SecurityError(f"Blocked non-HTTPS redirect target: {raw}")
+    if is_private_or_local_host(host, resolve_dns=resolve_dns):
+        raise SecurityError(f"Blocked redirect to private/local address: {host}")
+    if host not in allowed_hosts:
+        raise SecurityError(f"Blocked redirect to untrusted host: {host}")
+    if parsed.path.lower().startswith(("/login", "/session", "/signup", "/join")):
+        raise SecurityError(f"Blocked redirect to authentication page: {parsed.path}")
+    return raw
 
 
 def validate_github_release_asset_url(url: str) -> str:

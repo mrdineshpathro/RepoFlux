@@ -140,3 +140,18 @@ Existing v1.0.0 `config.yaml` files are upgraded automatically by deep-merging d
 - **`telegram`**: Adds `inline_buttons` toggles (Open Repository, Save to Favorites, Add to Watchlist, Block Repository, Pause Discovery, View Status).
 - **`performance`**: `wifi_only`, `charging_only_screenshots`, `min_battery_percent`, `min_available_ram_mb`, and `low_ram_defer_screenshots`.
 - **`github`**: Adds named `profiles` and `active_profile` (env vars `GITHUB_TOKEN_<PROFILE>`); RepoFlux never rotates tokens automatically.
+
+---
+
+## v1.2.0 Configuration (`config_version: 3`)
+
+Existing `config_version: 1` or `2` files are migrated automatically on load/startup without losing user settings (`performance.wifi_only` carries over to `wifi_only_upload`, and `charging_only` carries over to `charging_only_capture`). See `config.example.yaml` for the full annotated schema.
+
+Key new sections/keys:
+- `screenshot`: `capture_mode` (`combined`|`full`|`vertical`|`readme`|`extended`), `auto_scroll`, `scroll_delay_ms` (`500`), `wait_for_images`, `overlap_pixels` (`120`), `smart_boundary_adjustment`, `hide_sticky_elements`, `max_single_png_height` (`16000`), `max_page_height` (`60000`), `max_stitch_pixels` (`65000000`), `max_screenshots` (`80`), `max_capture_duration_seconds` (`180`), `duplicate_similarity_threshold` (`0.995`), `extra_pages` (`[]`, off by default).
+- `packaging`: `enabled` (`true`), `format` (`zip`), `compression_level` (`6`), `store_png_uncompressed` (`true`), `max_archive_mb` (`48`), `max_single_file_mb` (`48`), `split_oversized` (`true`), `oversized_single_file_strategy` (`lossless_then_fail`|`fail`|`skip_with_warning`).
+- `telegram`: `delivery_mode` (`folder`|`screenshots`|`full`|`complete`|`preview`), `reply_archive_to_link` (`true`), `send_preview_media` (`false`), `max_upload_mb` (`48`), `media_group_size` (`10`).
+- `storage`: `packages_dir` (optional override; default `<REPOFLUX_HOME>/packages`), `date_wise_folders` (`true`), `delete_package_after_delivery` (`false`).
+- `performance`: `wifi_only_upload`, `charging_only_capture`, `min_free_ram_mb`, `browser_concurrency` (`1`).
+
+Environment overrides: `REPOFLUX_CAPTURE_MODE`, `REPOFLUX_DELIVERY_MODE`, `REPOFLUX_PACKAGING_ENABLED`, `REPOFLUX_DATE_WISE_FOLDERS`, `REPOFLUX_WIFI_ONLY_UPLOAD`, `REPOFLUX_CHARGING_ONLY_CAPTURE`.

@@ -270,7 +270,8 @@ def _sample_png_luminance_stats(
         with Image.open(path) as img:
             img.load()
             thumb = img.convert("RGB").resize((min(120, width), min(180, height)))
-            pixels = list(thumb.getdata())
+            get_pixels = getattr(thumb, "get_flattened_data", thumb.getdata)
+            pixels = list(get_pixels())
             lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pixels]
             if not lums:
                 return 0.0, 0

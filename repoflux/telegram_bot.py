@@ -46,6 +46,16 @@ class TelegramDeliveryResult:
     http_status: int | None = None
     retryable: bool = True
     error: str | None = None
+    message_ids: tuple[int, ...] = ()
+    bytes_sent: int = 0
+
+    @property
+    def success(self) -> bool:
+        return self.outcome == "delivered"
+
+    @property
+    def delivery_uncertain(self) -> bool:
+        return self.outcome == "uncertain"
 
 
 def _is_pre_send_network_error(exc: requests.exceptions.RequestException) -> bool:
@@ -378,3 +388,231 @@ class TelegramBot:
             retryable=True,
             error=f"Telegram HTTP {resp.status_code}: {desc}",
         )
+
+    def _parse_delivery_response(
+        self, resp: requests.Response, *, bytes_sent: int = 0
+    ) -> TelegramDeliveryResult:
+        try:
+            data = resp.json()
+        except ValueError:
+            if resp.status_code >= 500:
+                return TelegramDeliveryResult(
+                    "uncertain",
+                    http_status=resp.status_code,
+                    retryable=False,
+                    error=f"Telegram returned non-JSON HTTP {resp.status_code}; delivery state is uncertain.",
+                )
+            return TelegramDeliveryResult(
+                "failed",
+                http_status=resp.status_code,
+                retryable=False,
+                error=f"Telegram returned non-JSON HTTP {resp.status_code}.",
+            )
+
+        if resp.status_code == 200 and data.get("ok"):
+            res = data.get("result")
+            if isinstance(res, list):
+                ids = tuple(
+                    int(item["message_id"])
+                    for item in res
+                    if isinstance(item, dict) and item.get("message_id") is not None
+                )
+                return TelegramDeliveryResult(
+                    outcome="delivered",
+                    message_id=ids[0] if ids else None,
+                    message_ids=ids,
+                    http_status=200,
+                    retryable=False,
+                    bytes_sent=bytes_sent,
+                )
+            msg_id = res.get("message_id") if isinstance(res, dict) else None
+            return TelegramDeliveryResult(
+                outcome="delivered",
+                message_id=int(msg_id) if msg_id is not None else None,
+                http_status=200,
+                retryable=False,
+                bytes_sent=bytes_sent,
+            )
+
+        if resp.status_code == 429:
+            retry_after = int((data.get("parameters") or {}).get("retry_after", 30))
+            return TelegramDeliveryResult(
+                outcome="rate_limited",
+                retry_after=max(1, retry_after),
+                http_status=429,
+                retryable=True,
+                error=f"Telegram flood limit: retry after {retry_after}s.",
+            )
+
+        desc = redact_text(str(data.get("description", "Unknown Telegram error")))
+        if resp.status_code in {400, 401, 403, 404}:
+            return TelegramDeliveryResult(
+                outcome="failed",
+                http_status=resp.status_code,
+                retryable=False,
+                error=f"Telegram HTTP {resp.status_code}: {desc}",
+            )
+        if resp.status_code >= 500:
+            outcome = "uncertain" if resp.status_code in {502, 504} else "failed"
+            return TelegramDeliveryResult(
+                outcome=outcome,
+                http_status=resp.status_code,
+                retryable=outcome == "failed",
+                error=f"Telegram HTTP {resp.status_code}: {desc}",
+            )
+        return TelegramDeliveryResult(
+            outcome="failed",
+            http_status=resp.status_code,
+            retryable=True,
+            error=f"Telegram HTTP {resp.status_code}: {desc}",
+        )
+
+    def _handle_send_exception(
+        self, exc: requests.exceptions.RequestException
+    ) -> TelegramDeliveryResult:
+        clean_err = redact_text(str(exc))
+        if _is_pre_send_network_error(exc):
+            return TelegramDeliveryResult(
+                "failed", retryable=True, error=f"Network error before send: {clean_err}"
+            )
+        return TelegramDeliveryResult(
+            "uncertain",
+            retryable=False,
+            error=f"Ambiguous Telegram delivery outcome (connection interrupted after send): {clean_err}",
+        )
+
+    def send_repository_link(
+        self,
+        repo_url: str,
+        *,
+        chat_id: str | int | None = None,
+        disable_web_page_preview: bool = True,
+        protect_content: bool = False,
+    ) -> TelegramDeliveryResult:
+        """Send Message 1 of Smart Folder Delivery V3: strictly the canonical GitHub URL only."""
+        canonical = validate_github_repo_url(repo_url)
+        target_chat = str(chat_id or getattr(self, "chat_id", "") or "").strip()
+        if not target_chat:
+            return TelegramDeliveryResult(
+                "failed", retryable=False, error="Missing Telegram chat_id."
+            )
+        payload: dict[str, Any] = {
+            "chat_id": target_chat,
+            "text": canonical,
+            "disable_web_page_preview": bool(disable_web_page_preview),
+        }
+        if protect_content:
+            payload["protect_content"] = True
+        try:
+            resp = self.session.post(
+                self._endpoint("sendMessage"),
+                json=payload,
+                timeout=(min(10, self.timeout_seconds), self.timeout_seconds),
+                verify=True,
+            )
+        except requests.exceptions.RequestException as exc:
+            return self._handle_send_exception(exc)
+        return self._parse_delivery_response(resp, bytes_sent=len(canonical.encode("utf-8")))
+
+    def send_document(
+        self,
+        file_path: Path | str,
+        *,
+        chat_id: str | int | None = None,
+        reply_to_message_id: int | None = None,
+        protect_content: bool = False,
+        mime_type: str = "application/octet-stream",
+        timeout: int | None = None,
+    ) -> TelegramDeliveryResult:
+        """Upload a ZIP archive or PNG screenshot as an uncompressed Telegram document (no caption)."""
+        fp = Path(file_path)
+        if not fp.is_file():
+            return TelegramDeliveryResult("failed", retryable=False, error=f"File not found: {fp}")
+        target_chat = str(chat_id or getattr(self, "chat_id", "") or "").strip()
+        if not target_chat:
+            return TelegramDeliveryResult(
+                "failed", retryable=False, error="Missing Telegram chat_id."
+            )
+        fsize = fp.stat().st_size
+        form: dict[str, Any] = {"chat_id": target_chat}
+        if reply_to_message_id is not None:
+            form["reply_to_message_id"] = str(int(reply_to_message_id))
+            form["allow_sending_without_reply"] = "true"
+        if protect_content:
+            form["protect_content"] = "true"
+        read_timeout = int(timeout or max(self.timeout_seconds, 120))
+        try:
+            with open(fp, "rb") as fh:
+                resp = self.session.post(
+                    self._endpoint("sendDocument"),
+                    data=form,
+                    files={"document": (fp.name, fh, mime_type)},
+                    timeout=(min(15, read_timeout), read_timeout),
+                    verify=True,
+                )
+        except requests.exceptions.RequestException as exc:
+            return self._handle_send_exception(exc)
+        return self._parse_delivery_response(resp, bytes_sent=fsize)
+
+    def send_media_group(
+        self,
+        file_paths: list[Path | str],
+        *,
+        media_type: str = "document",
+        chat_id: str | int | None = None,
+        reply_to_message_id: int | None = None,
+        protect_content: bool = False,
+        timeout: int | None = None,
+    ) -> TelegramDeliveryResult:
+        """Send 2..10 PNG files as a single Telegram media group (no captions)."""
+        import contextlib as _ctx
+        import json as _json
+
+        paths = [Path(p) for p in file_paths]
+        if len(paths) < 2 or len(paths) > 10:
+            return TelegramDeliveryResult(
+                "failed",
+                retryable=False,
+                error=f"Telegram sendMediaGroup requires 2..10 files, got {len(paths)}.",
+            )
+        target_chat = str(chat_id or getattr(self, "chat_id", "") or "").strip()
+        if not target_chat:
+            return TelegramDeliveryResult(
+                "failed", retryable=False, error="Missing Telegram chat_id."
+            )
+        kind = "photo" if str(media_type).lower() == "photo" else "document"
+        media_spec: list[dict[str, str]] = []
+        total_bytes = 0
+        read_timeout = int(timeout or max(self.timeout_seconds, 180))
+        with _ctx.ExitStack() as stack:
+            files: dict[str, Any] = {}
+            for idx, fp in enumerate(paths):
+                if not fp.is_file():
+                    return TelegramDeliveryResult(
+                        "failed", retryable=False, error=f"Media file not found: {fp}"
+                    )
+                total_bytes += fp.stat().st_size
+                attach_key = f"file{idx}"
+                media_spec.append({"type": kind, "media": f"attach://{attach_key}"})
+                fh = stack.enter_context(open(fp, "rb"))
+                files[attach_key] = (fp.name, fh, "image/png")
+            form: dict[str, Any] = {
+                "chat_id": target_chat,
+                "media": _json.dumps(media_spec, separators=(",", ":")),
+            }
+            if reply_to_message_id is not None:
+                form["reply_to_message_id"] = str(int(reply_to_message_id))
+                form["allow_sending_without_reply"] = "true"
+            if protect_content:
+                form["protect_content"] = "true"
+            try:
+                resp = self.session.post(
+                    self._endpoint("sendMediaGroup"),
+                    data=form,
+                    files=files,
+                    timeout=(min(15, read_timeout), read_timeout),
+                    verify=True,
+                )
+            except requests.exceptions.RequestException as exc:
+                return self._handle_send_exception(exc)
+        return self._parse_delivery_response(resp, bytes_sent=total_bytes)
